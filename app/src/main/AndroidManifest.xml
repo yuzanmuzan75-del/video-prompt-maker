@@ -2,9 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.muse.videoprompt">
 
-    <!-- TIDAK ada permission internet. App ini hanya membuat TEKS prompt
-         di HP, lalu prompt disalin dan ditempel ke platform AI video
-         (Kling / Veo / Wan / Runway / Seedance) di luar app. -->
+    <!-- v2 BUTUH internet, hanya untuk panggilan Gemini API (analisis
+         toolkit). Form prompt manual v1 tetap bisa dipakai offline.
+         TIDAK ada permission lain: pemilih akun Google memakai intent
+         sistem (tanpa GET_ACCOUNTS), pemilih file memakai intent sistem,
+         frame disimpan di folder app sendiri (tanpa izin storage). -->
+
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="true"
