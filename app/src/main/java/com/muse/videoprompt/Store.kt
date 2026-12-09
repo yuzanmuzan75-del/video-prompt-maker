@@ -25,6 +25,7 @@ object Store {
     const val KEY_RES_ENHANCE = "res_enhance_prompt"
     const val KEY_RES_MISS = "res_cek_miss"
     const val KEY_LAST_PROMPT = "last_enhanced_prompt"
+    const val KEY_AUTO_SUMMARY = "res_auto_summary"
 
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
