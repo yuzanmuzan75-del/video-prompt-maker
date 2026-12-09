@@ -1,4 +1,30 @@
-# Video Prompt Maker v2
+# Video Prompt Maker v2.1
+
+Aplikasi Android on-phone untuk membuat prompt video AI nyanyi/nari
+dengan lip-sync. Pemakaian pribadi user saja sebagai bahan
+riset/pembelajaran. HP user: Galaxy A50, Android 11 / API 30, tidak
+ada PC.
+
+## Yang baru di v2.1 (0.2.1)
+
+- **PROSES OTOMATIS (gratis)** — satu tombol besar di Toolkit:
+  upload video referensi + foto karakter + tulis lirik, lalu satu tap
+  menjalankan Cek Referensi → Samakan Framing → Enhance Prompt →
+  Export Frame berurutan, dengan indikator progres tiap langkah
+  (Menunggu → Proses → Selesai/Gagal). Berhenti di prompt + frame;
+  generate video tetap di Flow/Veo di luar app. Kalau satu langkah
+  gagal, proses BERHENTI dengan pesan jelas dan apa yang harus
+  diperbaiki — tidak lanjut diam-diam. Semua hasil tersimpan lokal.
+- **Layar hasil akhir** — ringkasan (video referensi bersih?,
+  framing cocok?), prompt lengkap dalam kartu + tombol SALIN,
+  thumbnail first & last frame dalam kartu + tombol BAGIKAN.
+- **UI modern** — tema gelap Material 3, kartu-kartu membulat,
+  tombol utama besar, tipografi bersih, warna aksen ungu konsisten.
+  Tetap tanpa AndroidX/dependensi tambahan, tetap minSdk 28.
+- Kelima tombol tools manual v2 tetap ada dan tetap berfungsi; mode
+  otomatis hanya merangkai pemanggilan yang sama.
+
+## Yang baru di v2 (0.2.0)
 
 Aplikasi Android on-phone untuk membuat prompt video AI nyanyi/nari
 dengan lip-sync. Pemakaian pribadi user saja sebagai bahan
