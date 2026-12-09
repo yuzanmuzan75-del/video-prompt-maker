@@ -1,9 +1,55 @@
-# Video Prompt Maker v1
+# Video Prompt Maker v2
 
 Aplikasi Android on-phone untuk membuat prompt video AI nyanyi/nari
 dengan lip-sync. Pemakaian pribadi user saja sebagai bahan
 riset/pembelajaran. HP user: Galaxy A50, Android 11 / API 30, tidak
 ada PC.
+
+## Yang baru di v2 (0.2.0)
+
+- **Login Google (pemilih akun di HP)** — pilih akun Google yang sudah
+  ada di HP lewat pemilih akun sistem. JUJUR: ini BUKAN SSO OAuth
+  penuh. True Google Sign-In butuh OAuth client di Google Cloud
+  Console yang harus user buat sendiri; app ini TIDAK meminta
+  password/token Google apa pun. Nama akun hanya disimpan di HP.
+- **Settings Gemini** — field API key gratis dari Google AI Studio
+  (user yang buat dan masukkan sendiri) + nama model yang bisa diubah.
+  Key hanya tersimpan di HP (SharedPreferences privat), tidak pernah
+  ditulis di kode/repo/log. Tombol TES KONEKSI untuk memeriksa key +
+  model.
+- **Toolkit motion control (resep Genjutsu, mesin Gemini)** — semua
+  hasil tersimpan di HP:
+  - **A. Cek Referensi** — Gemini menganalisis video referensi:
+    bersih/tidak (1 subjek, badan penuh terlihat, kamera stabil, ada
+    cut atau tidak) + daftar gerakan dengan timestamp.
+  - **B. Samakan Framing** — Gemini membandingkan foto karakter
+    dengan frame pertama video referensi; verdict COCOK/TIDAK COCOK +
+    saran perbaikan.
+  - **C. Enhance Prompt** — Gemini membaca klip + konteks form lalu
+    menulis prompt motion control 1:1 yang detail (badan, langkah
+    tari, tangan, kepala, timing frame by frame; lip-sync per suku
+    kata; lirik persis).
+  - **D. Export Generate** — ekstrak first frame & last frame dari
+    video referensi (MediaMetadataRetriever, tanpa ffmpeg) untuk
+    dipakai di mode Frames (first + last frame) di Flow/Veo.
+  - **E. Cek Miss** — Gemini membandingkan video hasil vs video
+    referensi berdampingan; daftar miss dengan timestamp + prompt
+    perbaikan tiap miss.
+- Model default: **gemini-3.8-flash** (badge "Stable" di
+  ai.google.dev/gemini-api/docs/models, diverifikasi 2026-12-09).
+  Alternatif: gemini-4-hydrogen, gemini-3.6-flash. Model preview
+  Veo 3.1 (veo-*-generate-preview) SUDAH TUTUP 22 Okt 2026 dan TIDAK
+  dipakai. App ini TIDAK generate video — generate tetap di Flow/Veo
+  di luar app.
+
+## Yang harus user lakukan sendiri
+
+1. Buat API key Gemini gratis di Google AI Studio
+   (aistudio.google.com → Get API key), lalu masukkan di Settings
+   dalam app dan tekan SIMPAN PENGATURAN.
+2. Pilih akun Google di app (pemilih akun sistem).
+3. Untuk generate video: salin prompt + first/last frame, lalu pakai
+   di Flow/Veo di luar app.
 
 ## JUJUR — apa yang app ini lakukan dan TIDAK lakukan
 
@@ -47,10 +93,11 @@ otomatis butuh kunci Gemini / PC, itu v2.
 
 ## Toolchain
 
-Kotlin, minSdk 26, targetSdk 36, compileSdk 36, AGP 8.9.1,
+Kotlin, minSdk 28, targetSdk 36, compileSdk 36, AGP 8.9.1,
 Gradle 8.11.1, Kotlin 2.0.21, JDK 17 — sama seperti APK Inspector
-v1/v2 yang sudah terbukti jalan. Tanpa AndroidX, tanpa internet,
-tanpa iklan, tanpa root. 0 permission.
+v1/v2 yang sudah terbukti jalan. Tanpa AndroidX, tanpa iklan, tanpa
+root. 1 permission: INTERNET (hanya untuk panggilan Gemini API;
+form prompt manual v1 tetap bisa dipakai offline).
 
 ## Build
 
