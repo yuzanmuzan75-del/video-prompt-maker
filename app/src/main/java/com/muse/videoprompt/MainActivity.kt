@@ -8,17 +8,21 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -29,13 +33,15 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Video Prompt Maker v2 — prompt maker + toolkit motion control resep Genjutsu,
- * mesin analisis Gemini API.
+ * Video Prompt Maker v2.1 — prompt maker + toolkit motion control resep
+ * Genjutsu, mesin analisis Gemini API, dengan MODE OTOMATIS satu tap.
  *
  * JUJUR — baca sebelum memakai:
  * 1. App ini TIDAK menghasilkan video dan TIDAK melakukan lip-sync sendiri.
  *    Prompt dibuat di sini, disalin, lalu ditempel ke Kling / Veo / Flow /
  *    Wan / Runway / Seedance di luar app. Generate video di app TIDAK ADA.
+ *    Mode PROSES OTOMATIS berhenti di prompt + frame (gratis); generate
+ *    video tetap di Flow/Veo, atau di platform berbayar lain.
  * 2. "Login Google" di sini = PEMILIH AKUN Google yang sudah ada di HP
  *    (AccountManager). Ini BUKAN SSO OAuth penuh: true Google Sign-In butuh
  *    OAuth client di Google Cloud Console yang harus user buat sendiri, dan
@@ -55,8 +61,21 @@ import java.io.FileOutputStream
  *    Motion Control) tetap di platform video di luar app.
  *
  * Tanpa iklan, tanpa root. Butuh internet HANYA untuk panggilan Gemini API.
+ * UI v2.1: Material 3 gelap, kartu membulat, tanpa AndroidX/dependensi.
  */
 class MainActivity : Activity() {
+
+    // --- warna tema gelap Material 3 ---
+    private val COLOR_BG = 0xFF121212.toInt()
+    private val COLOR_CARD = 0xFF1E1E1E.toInt()
+    private val COLOR_FIELD = 0xFF2A2A2A.toInt()
+    private val COLOR_STROKE = 0xFF3A3A3A.toInt()
+    private val COLOR_TEXT = 0xFFFFFFFF.toInt()
+    private val COLOR_DIM = 0xFFB3B3B3.toInt()
+    private val COLOR_ACCENT = 0xFFBB86FC.toInt()
+    private val COLOR_OK = 0xFF66BB6A.toInt()
+    private val COLOR_ERR = 0xFFCF6679.toInt()
+    private val COLOR_HINT = 0xFF888888.toInt()
 
     // --- form v1 ---
     private lateinit var spPeople: Spinner
@@ -80,12 +99,30 @@ class MainActivity : Activity() {
     private lateinit var etModel: EditText
     private lateinit var tvGeminiStatus: TextView
 
-    // --- v2: toolkit ---
+    // --- v2: toolkit manual ---
     private lateinit var tvPhoto: TextView
     private lateinit var tvResultVideo: TextView
     private lateinit var tvFrames: TextView
     private lateinit var tvResult: TextView
     private lateinit var tvStatus: TextView
+
+    // --- v2.1: mode otomatis ---
+    private lateinit var autoCard: LinearLayout
+    private lateinit var autoResultCard: LinearLayout
+    private lateinit var tvAutoStatus: TextView
+    private lateinit var tvAutoSummary: TextView
+    private lateinit var tvAutoPrompt: TextView
+    private lateinit var tvAutoFrames: TextView
+    private lateinit var ivFrameFirst: ImageView
+    private lateinit var ivFrameLast: ImageView
+    private val autoStepViews = mutableListOf<TextView>()
+    private val autoStepNames = arrayOf(
+        "1. Cek Referensi", "2. Samakan Framing",
+        "3. Enhance Prompt", "4. Export Frame"
+    )
+    private var autoFirstFile: File? = null
+    private var autoLastFile: File? = null
+    private var autoPrompt: String = ""
 
     private var lastPrompt: String = ""
     private var refVideoName: String = ""
@@ -104,18 +141,137 @@ class MainActivity : Activity() {
         private const val REQ_ACCOUNT = 1004
     }
 
+    // ================= helper tampilan (Material 3 gelap, programatik) =================
+
+    private fun dp(v: Int): Int =
+        (v * resources.displayMetrics.density).toInt()
+
+    private fun roundedBg(color: Int, radiusDp: Int, strokeColor: Int = 0): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeColor != 0) setStroke(dp(1), strokeColor)
+        }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBg(COLOR_CARD, 16, COLOR_STROKE)
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(12) }
+    }
+
+    private fun cardTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 18f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(COLOR_TEXT)
+        setPadding(0, 0, 0, dp(4))
+    }
+
+    private fun sectionLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(COLOR_ACCENT)
+        letterSpacing = 0.08f
+        setPadding(0, dp(20), 0, dp(2))
+    }
+
+    private fun label(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 15f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(COLOR_TEXT)
+        setPadding(0, dp(14), 0, dp(4))
+    }
+
+    private fun note(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setTextColor(COLOR_DIM)
+        setPadding(0, dp(4), 0, dp(4))
+    }
+
+    private fun spinner(items: Array<String>): Spinner {
+        val adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_item, items
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        return Spinner(this).apply {
+            this.adapter = adapter
+            setPadding(0, dp(4), 0, dp(4))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+    }
+
+    private fun edit(hint: String, lines: Int): EditText = EditText(this).apply {
+        this.hint = hint
+        minLines = lines
+        setHintTextColor(COLOR_HINT)
+        setTextColor(COLOR_TEXT)
+        background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
+    private fun primaryButton(text: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.BLACK)
+            background = roundedBg(COLOR_ACCENT, 28)
+            setPadding(0, dp(18), 0, dp(18))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun secondaryButton(text: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            textSize = 15f
+            setTextColor(COLOR_ACCENT)
+            background = roundedBg(Color.TRANSPARENT, 24, COLOR_ACCENT)
+            setPadding(0, dp(12), 0, dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener { onClick() }
+        }
+
+    // ================= onCreate: bangun UI =================
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(COLOR_BG)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setPadding(32, 32, 32, 32)
+            setPadding(dp(20), dp(20), dp(20), dp(28))
         }
         val scroll = ScrollView(this).apply {
+            setBackgroundColor(COLOR_BG)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -123,68 +279,18 @@ class MainActivity : Activity() {
             addView(root)
         }
 
-        fun label(text: String): TextView = TextView(this).apply {
-            this.text = text
-            textSize = 16f
-            setPadding(0, 20, 0, 6)
-        }
-
-        fun section(text: String): TextView = TextView(this).apply {
-            this.text = text
-            textSize = 19f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 28, 0, 6)
-        }
-
-        fun note(text: String): TextView = TextView(this).apply {
-            this.text = text
-            textSize = 14f
-            setPadding(0, 8, 0, 8)
-        }
-
-        fun spinner(items: Array<String>): Spinner {
-            val adapter = ArrayAdapter(
-                this, android.R.layout.simple_spinner_item, items
-            ).apply {
-                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-            }
-            return Spinner(this).apply {
-                this.adapter = adapter
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            }
-        }
-
-        fun edit(hint: String, lines: Int): EditText = EditText(this).apply {
-            this.hint = hint
-            minLines = lines
-            inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        fun button(text: String, onClick: () -> Unit): Button =
-            Button(this).apply {
-                this.text = text
-                textSize = 16f
-                setPadding(0, 16, 0, 16)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 20 }
-                setOnClickListener { onClick() }
-            }
-
-        // ================= Judul =================
+        // ================= Header =================
         root.addView(TextView(this).apply {
-            text = "Video Prompt Maker v2"
-            textSize = 24f
-            gravity = Gravity.CENTER
+            text = "Video Prompt Maker"
+            textSize = 28f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(COLOR_TEXT)
+        })
+        root.addView(TextView(this).apply {
+            text = "v2.1  •  Mode Otomatis  •  Resep Genjutsu, mesin Gemini"
+            textSize = 14f
+            setTextColor(COLOR_ACCENT)
+            setPadding(0, dp(4), 0, dp(8))
         })
         root.addView(note(
             "App ini HANYA membuat teks prompt + analisis motion control. " +
@@ -194,128 +300,136 @@ class MainActivity : Activity() {
         ))
 
         // ================= 1. Akun Google =================
-        root.addView(section("1. Akun Google"))
-        root.addView(note(
+        root.addView(sectionLabel("AKUN GOOGLE"))
+        val accountCard = card()
+        accountCard.addView(cardTitle("Akun Google"))
+        accountCard.addView(note(
             "Pilih akun Google yang sudah ada di HP ini (pemilih akun sistem). " +
                 "Ini BUKAN SSO OAuth penuh dan app TIDAK meminta password/token " +
                 "Google apa pun — nama akun hanya disimpan di HP sebagai penanda."
         ))
         tvAccount = note("Belum ada akun dipilih.")
-        root.addView(tvAccount)
-        root.addView(button("PILIH AKUN GOOGLE") { pickGoogleAccount() })
+        accountCard.addView(tvAccount)
+        accountCard.addView(secondaryButton("PILIH AKUN GOOGLE") { pickGoogleAccount() })
+        root.addView(accountCard)
 
         // ================= 2. Settings Gemini =================
-        root.addView(section("2. Pengaturan Gemini"))
-        root.addView(note(
+        root.addView(sectionLabel("PENGATURAN GEMINI"))
+        val settingsCard = card()
+        settingsCard.addView(cardTitle("Pengaturan Gemini"))
+        settingsCard.addView(note(
             "Masukkan API key GRATIS dari Google AI Studio " +
                 "(aistudio.google.com — buat sendiri, gratis). Key hanya " +
                 "tersimpan di HP ini. Tanpa key, tombol analisis toolkit " +
                 "tidak bisa dipakai; form prompt manual v1 tetap bisa dipakai."
         ))
-        root.addView(label("Gemini API key"))
+        settingsCard.addView(label("Gemini API key"))
         etApiKey = edit("Tempel API key Gemini di sini...", 1).apply {
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         etApiKey.setText(Store.get(this, Store.KEY_API_KEY))
-        root.addView(etApiKey)
-        root.addView(label("Nama model Gemini (bisa diubah)"))
+        settingsCard.addView(etApiKey)
+        settingsCard.addView(label("Nama model Gemini (bisa diubah)"))
         etModel = edit("gemini-3.8-flash", 1)
         etModel.setText(
             Store.get(this, Store.KEY_MODEL, GeminiClient.DEFAULT_MODEL)
         )
-        root.addView(etModel)
-        root.addView(note(
+        settingsCard.addView(etModel)
+        settingsCard.addView(note(
             "Default: gemini-3.8-flash (Stable, ai.google.dev, 2026-12-09). " +
                 "Alternatif bila model gagal: gemini-4-hydrogen, " +
                 "gemini-3.6-flash. JANGAN pakai veo-*-generate-preview " +
                 "(sudah tutup 22 Okt 2026)."
         ))
         tvGeminiStatus = note("Status Gemini: belum dites.")
-        root.addView(tvGeminiStatus)
-        root.addView(button("SIMPAN PENGATURAN") {
+        settingsCard.addView(tvGeminiStatus)
+        settingsCard.addView(secondaryButton("SIMPAN PENGATURAN") {
             Store.put(this, Store.KEY_API_KEY, etApiKey.text.toString().trim())
             Store.put(this, Store.KEY_MODEL, etModel.text.toString().trim())
             Toast.makeText(this, "Pengaturan disimpan di HP ini.", Toast.LENGTH_SHORT).show()
         })
-        root.addView(button("TES KONEKSI GEMINI") {
+        settingsCard.addView(secondaryButton("TES KONEKSI GEMINI") {
             val key = etApiKey.text.toString().trim()
             val model = etModel.text.toString().trim()
                 .ifEmpty { GeminiClient.DEFAULT_MODEL }
             if (key.isEmpty()) {
                 Toast.makeText(this, "Isi API key dulu.", Toast.LENGTH_SHORT).show()
-                return@button
+                return@secondaryButton
             }
             runGemini("Tes koneksi") {
                 GeminiClient.generateText(model, key, "Balas hanya dengan kata: OK")
             }
         })
+        root.addView(settingsCard)
 
         // ================= 3. Form v1 =================
-        root.addView(section("3. Form prompt (v1 — manual)"))
-        root.addView(label("Video referensi (motion control 1:1)"))
-        root.addView(button("PILIH VIDEO REFERENSI") {
+        root.addView(sectionLabel("FORM PROMPT  •  MANUAL"))
+        val formCard = card()
+        formCard.addView(cardTitle("Form prompt (v1 — manual)"))
+        formCard.addView(label("Video referensi (motion control 1:1)"))
+        formCard.addView(secondaryButton("PILIH VIDEO REFERENSI") {
             pickMedia("video/*", REQ_VIDEO, "Pilih video referensi")
         })
         tvRefVideo = note(
             "Belum ada video referensi dipilih. v2: video ini dipakai " +
                 "toolkit di bawah (Cek Referensi / Enhance / Cek Miss)."
         )
-        root.addView(tvRefVideo)
+        formCard.addView(tvRefVideo)
 
-        root.addView(label("Jumlah orang"))
+        formCard.addView(label("Jumlah orang"))
         spPeople = spinner(arrayOf("1 orang", "2 orang"))
-        root.addView(spPeople)
+        formCard.addView(spPeople)
 
-        root.addView(label("Siapa yang menyanyi"))
+        formCard.addView(label("Siapa yang menyanyi"))
         spSinger = spinner(arrayOf("Pria", "Wanita", "Duet (pria + wanita)"))
-        root.addView(spSinger)
+        formCard.addView(spSinger)
 
-        root.addView(label("Bahasa lagu"))
+        formCard.addView(label("Bahasa lagu"))
         spLanguage = spinner(arrayOf("Hindi (India)", "Indonesia", "Inggris"))
-        root.addView(spLanguage)
+        formCard.addView(spLanguage)
 
-        root.addView(label("Motion Control"))
+        formCard.addView(label("Motion Control"))
         spMotion = spinner(
             arrayOf(
                 "1:1 (salin gerakan persis) — default",
                 "Bebas (gerakan baru)"
             )
         )
-        root.addView(spMotion)
+        formCard.addView(spMotion)
 
-        root.addView(label("Gerakan yang harus disalin 1:1 (dari video referensi)"))
+        formCard.addView(label("Gerakan yang harus disalin 1:1 (dari video referensi)"))
         etMotion11 = edit("Tulis gerakan yang kamu lihat di video itu...", 3)
-        root.addView(etMotion11)
+        formCard.addView(etMotion11)
 
-        root.addView(label("Lirik lagu (tulis persis seperti yang harus dinyanyikan)"))
+        formCard.addView(label("Lirik lagu (tulis persis seperti yang harus dinyanyikan)"))
         etLyrics = edit("Tulis liriknya di sini...", 4)
-        root.addView(etLyrics)
+        formCard.addView(etLyrics)
 
-        root.addView(label("Gerakan di video itu (tulis yang kamu lihat)"))
+        formCard.addView(label("Gerakan di video itu (tulis yang kamu lihat)"))
         etMovement = edit("Contoh: graceful Indian dance, expressive hand gestures, spinning slowly...", 3)
-        root.addView(etMovement)
+        formCard.addView(etMovement)
 
-        root.addView(label("Pakaian / setting"))
+        formCard.addView(label("Pakaian / setting"))
         etWardrobe = edit("Contoh: colorful traditional Indian attire, festive stage, warm evening lights...", 3)
-        root.addView(etWardrobe)
+        formCard.addView(etWardrobe)
 
-        root.addView(label("Durasi (detik)"))
+        formCard.addView(label("Durasi (detik)"))
         etDuration = edit("10", 1).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         etDuration.setText("10")
-        root.addView(etDuration)
+        formCard.addView(etDuration)
 
-        root.addView(label("Rasio video"))
+        formCard.addView(label("Rasio video"))
         spRatio = spinner(arrayOf("9:16 (vertikal, default)", "16:9 (horizontal)", "1:1 (persegi)"))
-        root.addView(spRatio)
+        formCard.addView(spRatio)
 
-        root.addView(label("Model target"))
+        formCard.addView(label("Model target"))
         spModel = spinner(arrayOf("Kling", "Veo 3", "Wan", "Runway", "Seedance"))
-        root.addView(spModel)
+        formCard.addView(spModel)
 
-        root.addView(label("Gaya kamera"))
+        formCard.addView(label("Gaya kamera"))
         spCamera = spinner(
             arrayOf(
                 "Static (diam)",
@@ -325,11 +439,11 @@ class MainActivity : Activity() {
                 "Close-up lalu wide"
             )
         )
-        root.addView(spCamera)
+        formCard.addView(spCamera)
 
-        root.addView(button("BUAT PROMPT") { buildPrompt() })
+        formCard.addView(secondaryButton("BUAT PROMPT") { buildPrompt() })
 
-        root.addView(button("SALIN PROMPT") {
+        formCard.addView(secondaryButton("SALIN PROMPT") {
             if (lastPrompt.isEmpty()) {
                 Toast.makeText(this, "Buat prompt dulu (manual atau Enhance).", Toast.LENGTH_SHORT).show()
             } else {
@@ -338,7 +452,7 @@ class MainActivity : Activity() {
             }
         })
 
-        root.addView(button("Contoh: Duet India — pria menyanyi") {
+        formCard.addView(secondaryButton("Contoh: Duet India — pria menyanyi") {
             spPeople.setSelection(1)
             spSinger.setSelection(0)
             spLanguage.setSelection(0)
@@ -365,164 +479,200 @@ class MainActivity : Activity() {
             ).show()
         })
 
-        root.addView(label("Hasil prompt"))
+        formCard.addView(label("Hasil prompt"))
         tvOutput = TextView(this).apply {
             text = "Belum ada prompt. Isi form di atas, lalu tekan BUAT PROMPT."
             textSize = 15f
+            setTextColor(COLOR_TEXT)
             setTextIsSelectable(true)
-            setPadding(0, 12, 0, 12)
+            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
         }
-        root.addView(tvOutput)
+        formCard.addView(tvOutput)
+        root.addView(formCard)
 
         // ================= 4. Toolkit motion control =================
-        root.addView(section("4. Toolkit motion control (resep Genjutsu, mesin Gemini)"))
-        root.addView(note(
+        root.addView(sectionLabel("TOOLKIT MOTION CONTROL"))
+        val toolCard = card()
+        toolCard.addView(cardTitle("Toolkit motion control"))
+        toolCard.addView(note(
             "Resep Genjutsu: video referensi bersih (1 subjek, badan penuh, " +
                 "kamera stabil, tanpa cut) + foto karakter yang framing-nya " +
                 "sama dengan frame pertama + prompt yang di-enhance dari klip. " +
                 "Semua hasil analisis tersimpan di HP ini."
         ))
 
-        root.addView(label("Foto karakter (untuk Samakan Framing)"))
-        root.addView(button("PILIH FOTO KARAKTER") {
+        // ---------- v2.1: PROSES OTOMATIS ----------
+        toolCard.addView(secondaryButton("▶  PROSES OTOMATIS") { runAuto() })
+        toolCard.addView(note(
+            "Satu tap: Cek Referensi → Samakan Framing → Enhance Prompt → " +
+                "Export Frame. Gratis, berhenti di prompt + frame. " +
+                "Butuh: video referensi + foto karakter + lirik + API key."
+        ))
+
+        autoCard = card().apply { visibility = View.GONE }
+        autoCard.addView(cardTitle("Progres Otomatis"))
+        for (name in autoStepNames) {
+            val tv = TextView(this).apply {
+                text = "○  $name — Menunggu"
+                textSize = 15f
+                setTextColor(COLOR_DIM)
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            autoStepViews.add(tv)
+            autoCard.addView(tv)
+        }
+        tvAutoStatus = note("")
+        autoCard.addView(tvAutoStatus)
+        toolCard.addView(autoCard)
+
+        // ---------- v2.1: kartu hasil otomatis ----------
+        autoResultCard = card().apply { visibility = View.GONE }
+        autoResultCard.addView(cardTitle("Hasil Otomatis — Siap ke Flow/Veo"))
+        autoResultCard.addView(label("Ringkasan"))
+        tvAutoSummary = TextView(this).apply {
+            text = ""
+            textSize = 15f
+            setTextColor(COLOR_TEXT)
+            setTextIsSelectable(true)
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        autoResultCard.addView(tvAutoSummary)
+        autoResultCard.addView(label("Prompt lengkap"))
+        tvAutoPrompt = TextView(this).apply {
+            text = ""
+            textSize = 15f
+            setTextColor(COLOR_TEXT)
+            setTextIsSelectable(true)
+            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        autoResultCard.addView(tvAutoPrompt)
+        autoResultCard.addView(secondaryButton("SALIN PROMPT HASIL") {
+            if (autoPrompt.isEmpty()) {
+                Toast.makeText(this, "Belum ada prompt hasil.", Toast.LENGTH_SHORT).show()
+            } else {
+                copyText("prompt hasil otomatis", autoPrompt)
+                Toast.makeText(this, "Prompt hasil disalin.", Toast.LENGTH_SHORT).show()
+            }
+        })
+        autoResultCard.addView(label("Frame — first & last"))
+        val thumbsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        ivFrameFirst = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, dp(170), 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        ivFrameLast = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, dp(170), 1f).apply {
+                marginStart = dp(6)
+            }
+        }
+        thumbsRow.addView(ivFrameFirst)
+        thumbsRow.addView(ivFrameLast)
+        autoResultCard.addView(thumbsRow)
+        tvAutoFrames = note("")
+        autoResultCard.addView(tvAutoFrames)
+        autoResultCard.addView(secondaryButton("BAGIKAN FRAME") { shareFrames() })
+        autoResultCard.addView(note(
+            "Tempel prompt + kedua frame ini di mode Frames " +
+                "(first + last frame) di Flow/Veo."
+        ))
+        toolCard.addView(autoResultCard)
+
+        // ---------- pemilih foto & video hasil (manual) ----------
+        toolCard.addView(label("Foto karakter (untuk Samakan Framing)"))
+        toolCard.addView(secondaryButton("PILIH FOTO KARAKTER") {
             pickMedia("image/*", REQ_PHOTO, "Pilih foto karakter")
         })
         tvPhoto = note("Belum ada foto karakter dipilih.")
-        root.addView(tvPhoto)
+        toolCard.addView(tvPhoto)
 
-        root.addView(label("Video hasil (untuk Cek Miss)"))
-        root.addView(button("PILIH VIDEO HASIL") {
+        toolCard.addView(label("Video hasil (untuk Cek Miss)"))
+        toolCard.addView(secondaryButton("PILIH VIDEO HASIL") {
             pickMedia("video/*", REQ_RESULT_VIDEO, "Pilih video hasil")
         })
         tvResultVideo = note("Belum ada video hasil dipilih.")
-        root.addView(tvResultVideo)
+        toolCard.addView(tvResultVideo)
 
         tvStatus = note("Status toolkit: siap.")
-        root.addView(tvStatus)
+        toolCard.addView(tvStatus)
 
-        root.addView(button("A. CEK REFERENSI (Gemini)") {
+        toolCard.addView(secondaryButton("A. CEK REFERENSI (Gemini)") {
             val uri = refVideoUri
             if (uri == null) {
                 Toast.makeText(this, "Pilih video referensi dulu.", Toast.LENGTH_SHORT).show()
-                return@button
+                return@secondaryButton
             }
-            val prompt = "Kamu adalah analis video motion control. Analisis " +
-                "video referensi ini dan jawab DALAM BAHASA INDONESIA dengan " +
-                "format ini:\n" +
-                "1) Jumlah subjek/orang yang terlihat.\n" +
-                "2) Apakah badan penuh terlihat sepanjang video? Sebutkan " +
-                "bagian yang terpotong bila ada, dengan timestamp.\n" +
-                "3) Apakah kamera stabil, bergerak, atau goyang? Jelaskan.\n" +
-                "4) Apakah ada cut/potongan adegan? Sebutkan timestamp tiap cut.\n" +
-                "5) Daftar gerakan utama dengan timestamp (MM:SS) — gerakan " +
-                "badan, langkah tari, tangan, kepala.\n" +
-                "6) VERDICT: BERSIH (siap dipakai motion control) atau " +
-                "PERLU DIPERBAIKI, plus apa yang harus diperbaiki."
-            runGeminiTool("Cek Referensi", Store.KEY_RES_CHECK) { key, model ->
-                GeminiClient.analyzeVideos(this, model, key, listOf(uri), prompt)
-            }
+            runGeminiTool(
+                "Cek Referensi", Store.KEY_RES_CHECK,
+                work = { key, model -> doCheckReference(key, model) }
+            )
         })
 
-        root.addView(button("B. SAMAKAN FRAMING (Gemini)") {
-            val uri = refVideoUri
-            val photo = photoUri
-            if (uri == null || photo == null) {
+        toolCard.addView(secondaryButton("B. SAMAKAN FRAMING (Gemini)") {
+            if (refVideoUri == null || photoUri == null) {
                 Toast.makeText(
                     this, "Pilih video referensi DAN foto karakter dulu.",
                     Toast.LENGTH_SHORT
                 ).show()
-                return@button
+                return@secondaryButton
             }
-            val prompt = "Kamu adalah analis framing motion control. Gambar " +
-                "pertama adalah frame PERTAMA video referensi, gambar kedua " +
-                "adalah foto karakter yang akan dipakai. Bandingkan keduanya " +
-                "dan jawab DALAM BAHASA INDONESIA:\n" +
-                "1) Apakah pose badan karakter di foto sama dengan pose di " +
-                "frame pertama video?\n" +
-                "2) Apakah jarak kamera, sudut, dan posisi badan dalam frame " +
-                "sama? Sebutkan bedanya.\n" +
-                "3) VERDICT: COCOK atau TIDAK COCOK.\n" +
-                "4) Saran konkret apa yang harus diubah dari foto/pose " +
-                "supaya framing sama persis (resep Genjutsu: framing foto " +
-                "harus sama dengan frame pertama)."
-            runGeminiTool("Samakan Framing", Store.KEY_RES_FRAME) { key, model ->
-                val firstFrame = extractFrameBytes(uri, 0L)
-                    ?: return@runGeminiTool GeminiClient.Result.Err(
-                        "Gagal mengambil frame pertama video referensi."
-                    )
-                val photoBytes = downscaleImage(photo)
-                    ?: return@runGeminiTool GeminiClient.Result.Err(
-                        "Gagal membaca foto karakter."
-                    )
-                GeminiClient.analyzeImages(
-                    model, key,
-                    listOf("image/jpeg" to firstFrame, "image/jpeg" to photoBytes),
-                    prompt
-                )
-            }
+            runGeminiTool(
+                "Samakan Framing", Store.KEY_RES_FRAME,
+                work = { key, model -> doCheckFraming(key, model) }
+            )
         })
 
-        root.addView(button("C. ENHANCE PROMPT (Gemini)") {
-            val uri = refVideoUri
-            if (uri == null) {
+        toolCard.addView(secondaryButton("C. ENHANCE PROMPT (Gemini)") {
+            if (refVideoUri == null) {
                 Toast.makeText(this, "Pilih video referensi dulu.", Toast.LENGTH_SHORT).show()
-                return@button
+                return@secondaryButton
             }
-            val lyrics = etLyrics.text.toString().trim()
-            if (lyrics.isEmpty()) {
+            if (etLyrics.text.toString().trim().isEmpty()) {
                 Toast.makeText(this, "Tulis liriknya dulu di form.", Toast.LENGTH_SHORT).show()
-                return@button
+                return@secondaryButton
             }
-            val singer = spSinger.selectedItem.toString()
-            val language = spLanguage.selectedItem.toString()
-            val duration = etDuration.text.toString().trim().toIntOrNull() ?: 10
-            val ratio = spRatio.selectedItem.toString()
-            val camera = spCamera.selectedItem.toString()
-            val modelTarget = spModel.selectedItem.toString()
-            val prompt = "Kamu adalah penulis prompt motion control 1:1. " +
-                "Tonton video referensi ini, lalu tulis prompt video AI " +
-                "dalam BAHASA INGGRIS yang detail dan presisi, memakai " +
-                "konteks berikut:\n" +
-                "- Penyanyi: $singer, bahasa lagu: $language, durasi: $duration detik, " +
-                "rasio: $ratio, gaya kamera: $camera, model target: $modelTarget.\n" +
-                "- Lirik yang HARUS dinyanyikan persis kata per kata: \"$lyrics\"\n" +
-                "Prompt harus berisi: gerakan badan, langkah tari, gerakan " +
-                "tangan, arah kepala, dan TIMING frame by frame dari video " +
-                "referensi (salin persis, tanpa gerakan tambahan); lip-sync " +
-                "harus sinkron dengan lirik suku kata demi suku kata; hanya " +
-                "penyanyi yang menyanyi; kamera/sudut/jarak/tempo sama persis " +
-                "dengan video referensi; wajah dan pakaian konsisten; lalu " +
-                "tambahkan negative prompt. Setelah prompt Inggris, tulis " +
-                "juga versi Bahasa Indonesia singkat (arti). " +
-                "Prompt ini untuk ditempel ke $modelTarget di luar app."
-            runGeminiTool("Enhance Prompt", Store.KEY_RES_ENHANCE) { key, model ->
-                val res = GeminiClient.analyzeVideos(this, model, key, listOf(uri), prompt)
-                if (res is GeminiClient.Result.Ok) {
-                    lastPrompt = res.text
-                    Store.put(this, Store.KEY_LAST_PROMPT, res.text)
-                    runOnUiThread { tvOutput.text = res.text }
+            runGeminiTool(
+                "Enhance Prompt", Store.KEY_RES_ENHANCE,
+                { key, model -> doEnhancePrompt(key, model) },
+                { text ->
+                    lastPrompt = text
+                    Store.put(this, Store.KEY_LAST_PROMPT, text)
+                    tvOutput.text = text
                 }
-                res
-            }
+            )
         })
 
-        root.addView(button("D. EXPORT GENERATE — FIRST & LAST FRAME") {
+        toolCard.addView(secondaryButton("D. EXPORT GENERATE — FIRST & LAST FRAME") {
             val uri = refVideoUri
             if (uri == null) {
                 Toast.makeText(this, "Pilih video referensi dulu.", Toast.LENGTH_SHORT).show()
-                return@button
+                return@secondaryButton
             }
             exportFrames(uri)
         })
         tvFrames = note("Frame belum diekstrak.")
-        root.addView(tvFrames)
-        root.addView(note(
+        toolCard.addView(tvFrames)
+        toolCard.addView(note(
             "Pakai kedua frame ini di mode Frames (first + last frame) di " +
                 "Flow/Veo: frame pertama mengunci awal, frame terakhir " +
                 "mengunci akhir gerakan. Tempel prompt dari tombol SALIN PROMPT."
         ))
 
-        root.addView(button("E. CEK MISS (Gemini)") {
+        toolCard.addView(secondaryButton("E. CEK MISS (Gemini)") {
             val ref = refVideoUri
             val res = resultVideoUri
             if (ref == null || res == null) {
@@ -530,7 +680,7 @@ class MainActivity : Activity() {
                     this, "Pilih video referensi DAN video hasil dulu.",
                     Toast.LENGTH_SHORT
                 ).show()
-                return@button
+                return@secondaryButton
             }
             val prompt = "Kamu adalah pemeriksa kualitas motion control. " +
                 "Video PERTAMA adalah video referensi, video KEDUA adalah " +
@@ -543,21 +693,26 @@ class MainActivity : Activity() {
                 "3) Untuk tiap miss, tulis PROMPT PERBAIKAN singkat yang " +
                 "bisa ditempel saat generate ulang.\n" +
                 "4) VERDICT: BAGUS (siap pakai) atau PERLU GENERATE ULANG."
-            runGeminiTool("Cek Miss", Store.KEY_RES_MISS) { key, model ->
-                GeminiClient.analyzeVideos(this, model, key, listOf(ref, res), prompt)
-            }
+            runGeminiTool(
+                "Cek Miss", Store.KEY_RES_MISS,
+                work = { key, model ->
+                    GeminiClient.analyzeVideos(this, model, key, listOf(ref, res), prompt)
+                }
+            )
         })
 
-        root.addView(label("Hasil analisis toolkit"))
+        toolCard.addView(label("Hasil analisis toolkit"))
         tvResult = TextView(this).apply {
             text = "Belum ada hasil analisis. Hasil tiap tool tersimpan di HP " +
                 "ini dan bisa dibuka lagi di bawah."
             textSize = 15f
+            setTextColor(COLOR_TEXT)
             setTextIsSelectable(true)
-            setPadding(0, 12, 0, 12)
+            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
         }
-        root.addView(tvResult)
-        root.addView(button("SALIN HASIL ANALISIS") {
+        toolCard.addView(tvResult)
+        toolCard.addView(secondaryButton("SALIN HASIL ANALISIS") {
             val t = tvResult.text.toString()
             if (t.isEmpty()) {
                 Toast.makeText(this, "Belum ada hasil.", Toast.LENGTH_SHORT).show()
@@ -567,24 +722,40 @@ class MainActivity : Activity() {
             }
         })
 
-        root.addView(label("Lihat hasil tersimpan"))
-        root.addView(button("Lihat: Cek Referensi") {
+        toolCard.addView(label("Lihat hasil tersimpan"))
+        toolCard.addView(secondaryButton("Lihat: Cek Referensi") {
             showSaved(Store.KEY_RES_CHECK, "Cek Referensi")
         })
-        root.addView(button("Lihat: Samakan Framing") {
+        toolCard.addView(secondaryButton("Lihat: Samakan Framing") {
             showSaved(Store.KEY_RES_FRAME, "Samakan Framing")
         })
-        root.addView(button("Lihat: Enhance Prompt") {
+        toolCard.addView(secondaryButton("Lihat: Enhance Prompt") {
             showSaved(Store.KEY_RES_ENHANCE, "Enhance Prompt")
         })
-        root.addView(button("Lihat: Cek Miss") {
+        toolCard.addView(secondaryButton("Lihat: Cek Miss") {
             showSaved(Store.KEY_RES_MISS, "Cek Miss")
         })
+        toolCard.addView(secondaryButton("Lihat: Ringkasan Otomatis") {
+            showSaved(Store.KEY_AUTO_SUMMARY, "Ringkasan Otomatis")
+        })
+        root.addView(toolCard)
 
         // Tampilkan akun tersimpan bila ada.
         val savedAccount = Store.get(this, Store.KEY_ACCOUNT)
         if (savedAccount.isNotEmpty()) {
             tvAccount.text = "Akun Google: $savedAccount"
+        }
+        val savedAuto = Store.get(this, Store.KEY_AUTO_SUMMARY)
+        if (savedAuto.isNotEmpty()) {
+            autoResultCard.visibility = View.VISIBLE
+            tvAutoSummary.text = savedAuto
+            val savedPrompt = Store.get(this, Store.KEY_LAST_PROMPT)
+            if (savedPrompt.isNotEmpty()) {
+                autoPrompt = savedPrompt
+                lastPrompt = savedPrompt
+                tvAutoPrompt.text = savedPrompt
+                tvOutput.text = savedPrompt
+            }
         }
 
         setContentView(scroll)
@@ -594,9 +765,6 @@ class MainActivity : Activity() {
 
     private fun pickGoogleAccount() {
         try {
-            // Pemilih akun sistem: user memilih salah satu akun Google yang
-            // sudah login di HP. TIDAK meminta password/token. API 26+.
-            // (static — di Kotlin harus dipanggil lewat class, bukan instance.)
             val intent = AccountManager.newChooseAccountIntent(
                 null, null, arrayOf("com.google"), null, null, null, null
             )
@@ -659,11 +827,12 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    /** Panggilan tool toolkit: hasil disimpan + ditampilkan. */
+    /** Panggilan tool toolkit manual: hasil disimpan + ditampilkan. */
     private fun runGeminiTool(
         label: String,
         saveKey: String,
-        work: (String, String) -> GeminiClient.Result
+        work: (String, String) -> GeminiClient.Result,
+        onOk: ((String) -> Unit)? = null
     ) {
         val km = keyAndModel() ?: return
         if (busy) {
@@ -681,6 +850,7 @@ class MainActivity : Activity() {
                         Store.put(this, saveKey, res.text)
                         tvResult.text = res.text
                         tvStatus.text = "Status toolkit: $label selesai dan tersimpan."
+                        onOk?.invoke(res.text)
                     }
                     is GeminiClient.Result.Err -> {
                         tvResult.text = "$label GAGAL:\n${res.message}"
@@ -705,7 +875,314 @@ class MainActivity : Activity() {
         cm.setPrimaryClip(ClipData.newPlainText(labelText, text))
     }
 
+    // ================= Logika tool bersama (dipakai tombol manual DAN mode otomatis) =================
+
+    private fun promptCheckReference(): String =
+        "Kamu adalah analis video motion control. Analisis video referensi " +
+            "ini dan jawab DALAM BAHASA INDONESIA dengan format ini:\n" +
+            "1) Jumlah subjek/orang yang terlihat.\n" +
+            "2) Apakah badan penuh terlihat sepanjang video? Sebutkan " +
+            "bagian yang terpotong bila ada, dengan timestamp.\n" +
+            "3) Apakah kamera stabil, bergerak, atau goyang? Jelaskan.\n" +
+            "4) Apakah ada cut/potongan adegan? Sebutkan timestamp tiap cut.\n" +
+            "5) Daftar gerakan utama dengan timestamp (MM:SS) — gerakan " +
+            "badan, langkah tari, tangan, kepala.\n" +
+            "6) VERDICT: BERSIH (siap dipakai motion control) atau " +
+            "PERLU DIPERBAIKI, plus apa yang harus diperbaiki."
+
+    private fun promptFraming(): String =
+        "Kamu adalah analis framing motion control. Gambar pertama adalah " +
+            "frame PERTAMA video referensi, gambar kedua adalah foto karakter " +
+            "yang akan dipakai. Bandingkan keduanya dan jawab DALAM BAHASA " +
+            "INDONESIA:\n" +
+            "1) Apakah pose badan karakter di foto sama dengan pose di " +
+            "frame pertama video?\n" +
+            "2) Apakah jarak kamera, sudut, dan posisi badan dalam frame " +
+            "sama? Sebutkan bedanya.\n" +
+            "3) VERDICT: COCOK atau TIDAK COCOK.\n" +
+            "4) Saran konkret apa yang harus diubah dari foto/pose " +
+            "supaya framing sama persis (resep Genjutsu: framing foto " +
+            "harus sama dengan frame pertama)."
+
+    private fun promptEnhance(): String {
+        val lyrics = etLyrics.text.toString().trim()
+        val singer = spSinger.selectedItem.toString()
+        val language = spLanguage.selectedItem.toString()
+        val duration = etDuration.text.toString().trim().toIntOrNull() ?: 10
+        val ratio = spRatio.selectedItem.toString()
+        val camera = spCamera.selectedItem.toString()
+        val modelTarget = spModel.selectedItem.toString()
+        return "Kamu adalah penulis prompt motion control 1:1. " +
+            "Tonton video referensi ini, lalu tulis prompt video AI " +
+            "dalam BAHASA INGGRIS yang detail dan presisi, memakai " +
+            "konteks berikut:\n" +
+            "- Penyanyi: $singer, bahasa lagu: $language, durasi: $duration detik, " +
+            "rasio: $ratio, gaya kamera: $camera, model target: $modelTarget.\n" +
+            "- Lirik yang HARUS dinyanyikan persis kata per kata: \"$lyrics\"\n" +
+            "Prompt harus berisi: gerakan badan, langkah tari, gerakan " +
+            "tangan, arah kepala, dan TIMING frame by frame dari video " +
+            "referensi (salin persis, tanpa gerakan tambahan); lip-sync " +
+            "harus sinkron dengan lirik suku kata demi suku kata; hanya " +
+            "penyanyi yang menyanyi; kamera/sudut/jarak/tempo sama persis " +
+            "dengan video referensi; wajah dan pakaian konsisten; lalu " +
+            "tambahkan negative prompt. Setelah prompt Inggris, tulis " +
+            "juga versi Bahasa Indonesia singkat (arti). " +
+            "Prompt ini untuk ditempel ke $modelTarget di luar app."
+    }
+
+    private fun doCheckReference(key: String, model: String): GeminiClient.Result {
+        val uri = refVideoUri
+            ?: return GeminiClient.Result.Err("Video referensi belum dipilih.")
+        return GeminiClient.analyzeVideos(
+            this, model, key, listOf(uri), promptCheckReference()
+        )
+    }
+
+    private fun doCheckFraming(key: String, model: String): GeminiClient.Result {
+        val uri = refVideoUri
+            ?: return GeminiClient.Result.Err("Video referensi belum dipilih.")
+        val photo = photoUri
+            ?: return GeminiClient.Result.Err("Foto karakter belum dipilih.")
+        val firstFrame = extractFrameBytes(uri, 0L)
+            ?: return GeminiClient.Result.Err(
+                "Gagal mengambil frame pertama video referensi."
+            )
+        val photoBytes = downscaleImage(photo)
+            ?: return GeminiClient.Result.Err("Gagal membaca foto karakter.")
+        return GeminiClient.analyzeImages(
+            model, key,
+            listOf("image/jpeg" to firstFrame, "image/jpeg" to photoBytes),
+            promptFraming()
+        )
+    }
+
+    private fun doEnhancePrompt(key: String, model: String): GeminiClient.Result {
+        val uri = refVideoUri
+            ?: return GeminiClient.Result.Err("Video referensi belum dipilih.")
+        return GeminiClient.analyzeVideos(
+            this, model, key, listOf(uri), promptEnhance()
+        )
+    }
+
+    // ================= v2.1: MODE OTOMATIS =================
+
+    /** Satu tap: Cek Referensi → Samakan Framing → Enhance → Export Frame. */
+    private fun runAuto() {
+        if (busy) {
+            Toast.makeText(this, "Masih memproses, tunggu sebentar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val key = Store.get(this, Store.KEY_API_KEY).ifEmpty {
+            etApiKey.text.toString().trim()
+        }
+        val missing = ArrayList<String>()
+        if (key.isEmpty()) missing.add("API key Gemini — isi di Pengaturan Gemini (bagian 2)")
+        if (refVideoUri == null) missing.add("Video referensi — pilih di Form (bagian 3)")
+        if (photoUri == null) missing.add("Foto karakter — pilih di Toolkit (bagian 4)")
+        if (etLyrics.text.toString().trim().isEmpty()) missing.add("Lirik — tulis di Form (bagian 3)")
+        autoCard.visibility = View.VISIBLE
+        autoResultCard.visibility = View.GONE
+        if (missing.isNotEmpty()) {
+            tvAutoStatus.text = "Belum bisa proses otomatis, masih kurang:\n" +
+                missing.joinToString("\n") { "• $it" }
+            tvAutoStatus.setTextColor(COLOR_ERR)
+            Toast.makeText(
+                this, "Lengkapi dulu: ${missing.size} hal.", Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val model = Store.get(this, Store.KEY_MODEL, GeminiClient.DEFAULT_MODEL)
+            .ifEmpty { GeminiClient.DEFAULT_MODEL }
+        busy = true
+        for (i in autoStepNames.indices) setAutoStep(i, 0)
+        tvAutoStatus.text = "Memulai proses otomatis…"
+        tvAutoStatus.setTextColor(COLOR_DIM)
+        Thread {
+            // Langkah 1 — Cek Referensi
+            setAutoStep(0, 1)
+            val r1 = doCheckReference(key, model)
+            if (r1 is GeminiClient.Result.Err) {
+                autoFail(0, r1.message)
+                return@Thread
+            }
+            val checkText = (r1 as GeminiClient.Result.Ok).text
+            Store.put(this, Store.KEY_RES_CHECK, checkText)
+            setAutoStep(0, 2)
+            // Langkah 2 — Samakan Framing
+            setAutoStep(1, 1)
+            val r2 = doCheckFraming(key, model)
+            if (r2 is GeminiClient.Result.Err) {
+                autoFail(1, r2.message)
+                return@Thread
+            }
+            val frameText = (r2 as GeminiClient.Result.Ok).text
+            Store.put(this, Store.KEY_RES_FRAME, frameText)
+            setAutoStep(1, 2)
+            // Langkah 3 — Enhance Prompt
+            setAutoStep(2, 1)
+            val r3 = doEnhancePrompt(key, model)
+            if (r3 is GeminiClient.Result.Err) {
+                autoFail(2, r3.message)
+                return@Thread
+            }
+            val promptText = (r3 as GeminiClient.Result.Ok).text
+            autoPrompt = promptText
+            lastPrompt = promptText
+            Store.put(this, Store.KEY_RES_ENHANCE, promptText)
+            Store.put(this, Store.KEY_LAST_PROMPT, promptText)
+            runOnUiThread { tvOutput.text = promptText }
+            setAutoStep(2, 2)
+            // Langkah 4 — Export Frame
+            setAutoStep(3, 1)
+            val uri = refVideoUri
+            if (uri == null) {
+                autoFail(3, "Video referensi hilang.")
+                return@Thread
+            }
+            val exp = doExportFrames(uri)
+            autoFirstFile = exp.first
+            autoLastFile = exp.last
+            if (exp.first == null && exp.last == null) {
+                autoFail(3, "Gagal mengambil frame dari video referensi.")
+                return@Thread
+            }
+            setAutoStep(3, 2)
+            // Selesai — tampilkan hasil akhir
+            val summary = buildAutoSummary(checkText, frameText, exp)
+            Store.put(this, Store.KEY_AUTO_SUMMARY, summary)
+            runOnUiThread {
+                busy = false
+                tvAutoStatus.text = "Selesai — prompt + frame siap dipakai ke Flow/Veo."
+                tvAutoStatus.setTextColor(COLOR_OK)
+                tvAutoSummary.text = summary
+                tvAutoPrompt.text = promptText
+                tvAutoFrames.text = exp.message
+                loadFrameThumbs()
+                autoResultCard.visibility = View.VISIBLE
+                Toast.makeText(this, "Proses otomatis selesai.", Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    /** Berhenti di langkah yang gagal: tandai, beri pesan jelas, jangan lanjut. */
+    private fun autoFail(step: Int, msg: String) {
+        setAutoStep(step, 3)
+        runOnUiThread {
+            busy = false
+            tvAutoStatus.text = "Berhenti di langkah ${step + 1} " +
+                "(${autoStepNames[step]}): $msg\n" +
+                "Perbaiki dulu, lalu tekan PROSES OTOMATIS lagi."
+            tvAutoStatus.setTextColor(COLOR_ERR)
+            Toast.makeText(
+                this, "Gagal di langkah ${step + 1}.", Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun setAutoStep(i: Int, state: Int) {
+        runOnUiThread {
+            if (i !in autoStepViews.indices) return@runOnUiThread
+            val tv = autoStepViews[i]
+            when (state) {
+                1 -> {
+                    tv.text = "…  ${autoStepNames[i]} — Proses…"
+                    tv.setTextColor(COLOR_ACCENT)
+                }
+                2 -> {
+                    tv.text = "✓  ${autoStepNames[i]} — Selesai"
+                    tv.setTextColor(COLOR_OK)
+                }
+                3 -> {
+                    tv.text = "✗  ${autoStepNames[i]} — Gagal"
+                    tv.setTextColor(COLOR_ERR)
+                }
+                else -> {
+                    tv.text = "○  ${autoStepNames[i]} — Menunggu"
+                    tv.setTextColor(COLOR_DIM)
+                }
+            }
+        }
+    }
+
+    private fun verdictCheck(text: String): String {
+        return when {
+            text.contains("PERLU DIPERBAIKI") -> "Perlu diperbaiki — baca detail Cek Referensi"
+            text.contains("BERSIH") -> "Bersih — siap dipakai motion control"
+            else -> "Lihat detail Cek Referensi"
+        }
+    }
+
+    private fun verdictFrame(text: String): String {
+        return when {
+            text.contains("TIDAK COCOK") -> "Tidak cocok — baca saran Samakan Framing"
+            text.contains("COCOK") -> "Cocok"
+            else -> "Lihat detail Samakan Framing"
+        }
+    }
+
+    private fun buildAutoSummary(
+        checkText: String, frameText: String, exp: FrameExport
+    ): String {
+        val sb = StringBuilder()
+        sb.append("Video referensi: ${verdictCheck(checkText)}\n")
+        sb.append("Framing foto: ${verdictFrame(frameText)}\n")
+        sb.append("Prompt: sudah dibuat Gemini (lihat di bawah).\n")
+        sb.append(
+            if (exp.first != null && exp.last != null) {
+                "Frame: first & last berhasil diekstrak."
+            } else {
+                "Frame: hanya sebagian berhasil — ${exp.message}"
+            }
+        )
+        return sb.toString()
+    }
+
+    /** Tampilkan thumbnail first & last frame di kartu hasil. */
+    private fun loadFrameThumbs() {
+        fun load(file: File?, iv: ImageView) {
+            if (file == null || !file.exists()) {
+                iv.setImageDrawable(null)
+                return
+            }
+            try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+                iv.setImageBitmap(bmp)
+            } catch (e: Exception) {
+                iv.setImageDrawable(null)
+            }
+        }
+        load(autoFirstFile, ivFrameFirst)
+        load(autoLastFile, ivFrameLast)
+    }
+
+    /** Bagikan kedua frame via ContentProvider lokal (tanpa izin storage). */
+    private fun shareFrames() {
+        val uris = ArrayList<Uri>()
+        autoFirstFile?.let {
+            uris.add(Uri.parse("content://com.muse.videoprompt.frames/${it.name}"))
+        }
+        autoLastFile?.let {
+            uris.add(Uri.parse("content://com.muse.videoprompt.frames/${it.name}"))
+        }
+        if (uris.isEmpty()) {
+            Toast.makeText(this, "Belum ada frame untuk dibagikan.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/png"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(Intent.EXTRA_TEXT, "Frame first & last — Video Prompt Maker")
+        }
+        startActivity(Intent.createChooser(intent, "Bagikan frame"))
+    }
+
     // ================= Frame video (MediaMetadataRetriever, tanpa ffmpeg) =================
+
+    private data class FrameExport(
+        val first: File?, val last: File?, val message: String
+    )
 
     /** Ambil frame video sebagai JPEG bytes (max 1024px) untuk dikirim ke Gemini. */
     private fun extractFrameBytes(uri: Uri, timeUs: Long): ByteArray? {
@@ -724,52 +1201,60 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Ekstrak first + last frame ke file PNG di folder app, untuk mode Frames. */
+    /** Ekstrak first + last frame ke file PNG di folder app (sinkron, dipakai manual + otomatis). */
+    private fun doExportFrames(uri: Uri): FrameExport {
+        return try {
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(this, uri)
+            val durMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+            val first = retriever.getFrameAtTime(0L)
+            val lastUs = if (durMs > 1000) (durMs - 500) * 1000 else 0L
+            val last = retriever.getFrameAtTime(
+                lastUs, MediaMetadataRetriever.OPTION_CLOSEST
+            )
+            retriever.release()
+            val dir = File(
+                getExternalFilesDir(Environment.DIRECTORY_PICTURES),
+                "VideoPromptMaker"
+            ).apply { mkdirs() }
+            var firstFile: File? = null
+            var lastFile: File? = null
+            val msg = StringBuilder()
+            if (first != null) {
+                val f = File(dir, "first_frame.png")
+                FileOutputStream(f).use {
+                    first.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                firstFile = f
+                msg.append("First frame: ${f.absolutePath}\n")
+            } else {
+                msg.append("First frame: GAGAL diambil.\n")
+            }
+            if (last != null) {
+                val f = File(dir, "last_frame.png")
+                FileOutputStream(f).use {
+                    last.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                lastFile = f
+                msg.append("Last frame: ${f.absolutePath}\n")
+            } else {
+                msg.append("Last frame: GAGAL diambil.\n")
+            }
+            msg.append("Pakai kedua file ini di mode Frames (first + last frame) " +
+                "di Flow/Veo, lalu tempel prompt dari SALIN PROMPT.")
+            FrameExport(firstFile, lastFile, msg.toString())
+        } catch (e: Exception) {
+            FrameExport(null, null, "Ekstrak frame gagal: ${e.message}")
+        }
+    }
+
+    /** Tombol manual D: ekstrak frame di thread latar. */
     private fun exportFrames(uri: Uri) {
         Thread {
-            try {
-                val retriever = MediaMetadataRetriever()
-                retriever.setDataSource(this, uri)
-                val durMs = retriever.extractMetadata(
-                    MediaMetadataRetriever.METADATA_KEY_DURATION
-                )?.toLongOrNull() ?: 0L
-                val first = retriever.getFrameAtTime(0L)
-                val lastUs = if (durMs > 1000) (durMs - 500) * 1000 else 0L
-                val last = retriever.getFrameAtTime(
-                    lastUs, MediaMetadataRetriever.OPTION_CLOSEST
-                )
-                retriever.release()
-                val dir = File(
-                    getExternalFilesDir(Environment.DIRECTORY_PICTURES),
-                    "VideoPromptMaker"
-                ).apply { mkdirs() }
-                var msg = ""
-                if (first != null) {
-                    val f = File(dir, "first_frame.png")
-                    FileOutputStream(f).use {
-                        first.compress(Bitmap.CompressFormat.PNG, 100, it)
-                    }
-                    msg += "First frame: ${f.absolutePath}\n"
-                } else {
-                    msg += "First frame: GAGAL diambil.\n"
-                }
-                if (last != null) {
-                    val f = File(dir, "last_frame.png")
-                    FileOutputStream(f).use {
-                        last.compress(Bitmap.CompressFormat.PNG, 100, it)
-                    }
-                    msg += "Last frame: ${f.absolutePath}\n"
-                } else {
-                    msg += "Last frame: GAGAL diambil.\n"
-                }
-                msg += "Pakai kedua file ini di mode Frames (first + last frame) " +
-                    "di Flow/Veo, lalu tempel prompt dari SALIN PROMPT."
-                runOnUiThread { tvFrames.text = msg }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    tvFrames.text = "Ekstrak frame gagal: ${e.message}"
-                }
-            }
+            val exp = doExportFrames(uri)
+            runOnUiThread { tvFrames.text = exp.message }
         }.start()
     }
 
