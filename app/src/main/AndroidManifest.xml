@@ -16,7 +16,7 @@
         android:roundIcon="@drawable/ic_launcher"
         android:label="Video Prompt Maker"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -25,6 +25,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- v2.1: bagikan frame hasil (first/last) tanpa izin storage. -->
+        <provider
+            android:name=".FrameProvider"
+            android:authorities="com.muse.videoprompt.frames"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>
