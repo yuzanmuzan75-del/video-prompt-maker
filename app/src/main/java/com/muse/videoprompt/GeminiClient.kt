@@ -35,6 +35,17 @@ object GeminiClient {
     private const val BASE = "https://generativelanguage.googleapis.com"
     const val DEFAULT_MODEL = "gemini-3.8-flash"
 
+    // v2.3 — batas tunggu pemrosesan video Gemini (Files API).
+    // Alasan angka: video referensi maks 30 detik (workflow Salman,
+    // 15fps) — pemrosesan di server Gemini untuk klip sepanjang itu
+    // umumnya 1-2 menit, tapi file besar / koneksi lambat bisa lebih.
+    // 36 polling x 5 detik = 3 menit per percobaan, 2 percobaan = ~6 menit.
+    private const val POLL_INTERVAL_SEC = 5
+    private const val POLL_INTERVAL_MS = 5000L
+    private const val MAX_POLLS_PER_ATTEMPT = 36
+    private const val MAX_WAIT_ATTEMPTS = 2
+    private const val MAX_CONSECUTIVE_NET_ERRORS = 3
+
     sealed class Result {
         data class Ok(val text: String) : Result()
         data class Err(val message: String) : Result()
@@ -174,29 +185,82 @@ object GeminiClient {
         }
     }
 
-    /** Tunggu sampai file state ACTIVE (max ~60 detik). */
-    fun waitForActive(apiKey: String, fileName: String): Result {
-        return try {
-            repeat(20) {
-                val url = "$BASE/v1beta/$fileName?key=${URLEncoder.encode(apiKey, "UTF-8")}"
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 30000
-                    readTimeout = 60000
+    /**
+     * Tunggu sampai file state ACTIVE.
+     *
+     * v2.3 — perbaikan timeout node 1 (laporan HP 2026-12-10: video gagal
+     * di langkah 1 karena "Video belum selesai diproses Gemini (timeout)").
+     * Penyebab: versi lama hanya polling 20x @3 detik = maks ~60 detik.
+     * Pemrosesan video Gemini untuk klip sampai 30 detik (apalagi file
+     * besar / koneksi lambat) sering butuh lebih dari 60 detik.
+     *
+     * Sekarang: polling tiap 5 detik, maks 36x (3 menit) per percobaan,
+     * maks 2 percobaan terhadap file YANG SAMA (tanpa upload ulang —
+     * file tetap PROCESSING di server), jadi total maks ~6 menit.
+     * Error jaringan sesaat ditoleransi (maks 3x berturut-turut);
+     * error auth (400/401/403) langsung gagal — retry tidak ada gunanya.
+     * onProgress dipanggil tiap polling dengan detik yang sudah berlalu,
+     * supaya UI bisa menampilkan "Gemini masih memproses video…".
+     */
+    fun waitForActive(
+        apiKey: String,
+        fileName: String,
+        onProgress: ((elapsedSec: Int) -> Unit)? = null
+    ): Result {
+        var consecutiveNetErrors = 0
+        for (attempt in 1..MAX_WAIT_ATTEMPTS) {
+            for (poll in 1..MAX_POLLS_PER_ATTEMPT) {
+                val elapsedSec = (attempt - 1) * (MAX_POLLS_PER_ATTEMPT * POLL_INTERVAL_SEC) +
+                    poll * POLL_INTERVAL_SEC
+                try {
+                    onProgress?.invoke(elapsedSec)
+                    val url = "$BASE/v1beta/$fileName?key=${URLEncoder.encode(apiKey, "UTF-8")}"
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 30000
+                        readTimeout = 60000
+                    }
+                    val code = conn.responseCode
+                    val resp = readBody(conn)
+                    conn.disconnect()
+                    if (code == 400 || code == 401 || code == 403) {
+                        return Result.Err(errFrom(resp, code))
+                    }
+                    if (code !in 200..299) {
+                        // Error server sesaat (500/503/429): toleransi, polling lanjut.
+                        consecutiveNetErrors++
+                        if (consecutiveNetErrors > MAX_CONSECUTIVE_NET_ERRORS) {
+                            return Result.Err(errFrom(resp, code))
+                        }
+                        Thread.sleep(POLL_INTERVAL_MS)
+                        continue
+                    }
+                    consecutiveNetErrors = 0
+                    val state = JSONObject(resp).optJSONObject("file")?.optString("state") ?: ""
+                    if (state == "ACTIVE") return Result.Ok(fileName)
+                    if (state == "FAILED") return Result.Err("Gemini gagal memproses video.")
+                    Thread.sleep(POLL_INTERVAL_MS)
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Gagal jaringan sesaat saat cek status: jangan langsung
+                    // gagal — toleransi beberapa kali, lalu baru menyerah.
+                    consecutiveNetErrors++
+                    if (consecutiveNetErrors > MAX_CONSECUTIVE_NET_ERRORS) {
+                        return Result.Err("Cek status file gagal: ${e.message}")
+                    }
+                    Thread.sleep(POLL_INTERVAL_MS)
                 }
-                val code = conn.responseCode
-                val resp = readBody(conn)
-                conn.disconnect()
-                if (code !in 200..299) return Result.Err(errFrom(resp, code))
-                val state = JSONObject(resp).optJSONObject("file")?.optString("state") ?: ""
-                if (state == "ACTIVE") return Result.Ok(fileName)
-                if (state == "FAILED") return Result.Err("Gemini gagal memproses video.")
-                Thread.sleep(3000)
             }
-            Result.Err("Video belum selesai diproses Gemini (timeout). Coba lagi.")
-        } catch (e: Exception) {
-            Result.Err("Cek status file gagal: ${e.message}")
+            // Satu percobaan habis (3 menit) tapi file masih PROCESSING:
+            // jeda sebentar lalu polling lagi file yang sama (tanpa upload ulang).
+            if (attempt < MAX_WAIT_ATTEMPTS) Thread.sleep(5000)
         }
+        return Result.Err(
+            "Video belum selesai diproses Gemini setelah ~6 menit. " +
+                "Kemungkinan video terlalu panjang/besar atau koneksi lambat. " +
+                "Coba tekan GENERATE lagi, atau potong video ke ≤30 detik."
+        )
     }
 
     fun deleteFile(apiKey: String, fileName: String) {
@@ -219,13 +283,17 @@ object GeminiClient {
     /**
      * Analisis 1 video: upload -> tunggu ACTIVE -> generateContent -> hapus file.
      * fileUris berisi (mimeType, "files/xxx") untuk tiap video.
+     * onWaitProgress (v2.3): dipanggil tiap polling saat menunggu Gemini
+     * memproses video, dengan detik yang sudah berlalu — dipakai UI untuk
+     * menampilkan "Gemini masih memproses video…" (bukan gagal).
      */
     fun analyzeVideos(
         ctx: Context,
         model: String,
         apiKey: String,
         videos: List<Uri>,
-        prompt: String
+        prompt: String,
+        onWaitProgress: ((elapsedSec: Int) -> Unit)? = null
     ): Result {
         val uploaded = mutableListOf<Pair<String, String>>()
         try {
@@ -234,7 +302,7 @@ object GeminiClient {
                 if (up is Result.Err) return up
                 val name = (up as Result.Ok).text
                 val mime = ctx.contentResolver.getType(uri) ?: "video/mp4"
-                val active = waitForActive(apiKey, name)
+                val active = waitForActive(apiKey, name, onWaitProgress)
                 if (active is Result.Err) {
                     deleteFile(apiKey, name)
                     return active
