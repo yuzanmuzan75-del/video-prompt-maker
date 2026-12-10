@@ -26,6 +26,7 @@ object Store {
     const val KEY_RES_MISS = "res_cek_miss"
     const val KEY_LAST_PROMPT = "last_enhanced_prompt"
     const val KEY_AUTO_SUMMARY = "res_auto_summary"
+    const val KEY_AUTO_FLOW = "auto_open_flow"
 
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -35,5 +36,12 @@ object Store {
 
     fun put(ctx: Context, key: String, value: String) {
         prefs(ctx).edit().putString(key, value).apply()
+    }
+
+    fun getBool(ctx: Context, key: String, def: Boolean): Boolean =
+        prefs(ctx).getBoolean(key, def)
+
+    fun putBool(ctx: Context, key: String, value: Boolean) {
+        prefs(ctx).edit().putBoolean(key, value).apply()
     }
 }
