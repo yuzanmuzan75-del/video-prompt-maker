@@ -1,4 +1,4 @@
-// Video Prompt Maker v2.2 — app module. Sengaja tanpa dependensi tambahan:
+// Video Prompt Maker v2.3 — app module. Sengaja tanpa dependensi tambahan:
 // hanya framework Android + Kotlin stdlib, supaya build paling minim gagal.
 // Butuh internet HANYA untuk panggilan Gemini API (analisis toolkit).
 // Tanpa iklan, tanpa root.
@@ -15,8 +15,8 @@ android {
         applicationId = "com.muse.videoprompt"
         minSdk = 28
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.2.3"
     }
 
     buildTypes {
