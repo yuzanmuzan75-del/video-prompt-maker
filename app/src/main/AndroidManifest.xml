@@ -2,9 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.muse.videoprompt">
 
-    <!-- v2 BUTUH internet, hanya untuk panggilan Gemini API (analisis
-         toolkit) dan WebView Flow/Gemini (Mode Flow v2.2). Form prompt
-         manual v1 tetap bisa dipakai offline.
+    <!-- v2.3: app ini BUTUH internet untuk panggilan Gemini API (analisis
+         GENERATE) dan WebView Flow/Gemini (Mode Flow). Form prompt manual
+         v1 DIHAPUS di v2.3 — tidak ada lagi jalur offline.
          TIDAK ada permission lain: pemilih akun Google memakai intent
          sistem (tanpa GET_ACCOUNTS), pemilih file memakai intent sistem,
          frame disimpan di folder app sendiri (tanpa izin storage).
@@ -16,7 +16,7 @@
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
         android:roundIcon="@drawable/ic_launcher"
-        android:label="Video Prompt Maker"
+        android:label="Flow Motion"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
