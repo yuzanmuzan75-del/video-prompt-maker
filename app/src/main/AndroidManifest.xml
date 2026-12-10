@@ -3,10 +3,12 @@
     package="com.muse.videoprompt">
 
     <!-- v2 BUTUH internet, hanya untuk panggilan Gemini API (analisis
-         toolkit). Form prompt manual v1 tetap bisa dipakai offline.
+         toolkit) dan WebView Flow/Gemini (Mode Flow v2.2). Form prompt
+         manual v1 tetap bisa dipakai offline.
          TIDAK ada permission lain: pemilih akun Google memakai intent
          sistem (tanpa GET_ACCOUNTS), pemilih file memakai intent sistem,
-         frame disimpan di folder app sendiri (tanpa izin storage). -->
+         frame disimpan di folder app sendiri (tanpa izin storage).
+         WebView Flow memakai file chooser sistem untuk upload. -->
 
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -25,6 +27,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- v2.2: WebView in-app untuk Flow/Gemini (Mode Flow). -->
+        <activity
+            android:name=".FlowActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <!-- v2.1: bagikan frame hasil (first/last) tanpa izin storage. -->
         <provider
             android:name=".FrameProvider"
