@@ -1,9 +1,37 @@
-# Video Prompt Maker v2.2
+# Video Prompt Maker v2.3
 
 Aplikasi Android on-phone untuk membuat prompt video AI nyanyi/nari
 dengan lip-sync. Pemakaian pribadi user saja sebagai bahan
 riset/pembelajaran. HP user: Galaxy A50, Android 11 / API 30, tidak
 ada PC.
+
+## Yang baru di v2.3 (0.2.3) — perbaikan timeout GENERATE node 1
+
+- **Timeout pemrosesan video Gemini dinaikkan besar**: dari maks ~60
+  detik (20x polling @3 detik) menjadi maks ~6 menit — polling tiap
+  5 detik, maks 36x (3 menit) per percobaan, maks 2 percobaan
+  terhadap file YANG SAMA (tanpa upload ulang). Alasan: video
+  referensi sampai 30 detik sering butuh >60 detik diproses Gemini,
+  apalagi file besar / koneksi lambat. Inilah penyebab laporan HP
+  2026-12-10: node 1 "Cek Referensi" gagal dengan pesan timeout.
+- **Retry otomatis**: error jaringan sesaat saat cek status
+  ditoleransi (maks 3x berturut-turut) sebelum dinyatakan gagal;
+  error auth (400/401/403) langsung gagal — retry tidak ada gunanya.
+- **Status "masih memproses"**: selama menunggu Gemini, langkah yang
+  berjalan menampilkan "Gemini masih memproses video… (N dtk)" —
+  bukan gagal. Berlaku di node 1 (Cek Referensi), node 3 (Enhance
+  Prompt), dan node 6 (Cek Miss).
+- **Validasi awal sebelum node 1**: durasi video referensi dicek
+  (MediaMetadataRetriever) dan ukuran file dicek (ContentResolver).
+  Batas acuan workflow Salman (MOTION-SIMPLE-V2): maks 30 detik,
+  file maks 100 MB. Kalau melebihi, proses berhenti SEBELUM node 1
+  dengan pesan jelas ("Video X detik — potong dulu ke ≤30 detik…"),
+  bukan gagal timeout tanpa penjelasan. Kalau durasi/ukuran tidak
+  bisa dibaca, tidak diblokir — node 1 tetap mencoba.
+- **Pesan error diperbaiki**: "tekan PROSES OTOMATIS lagi" → "tekan
+  GENERATE lagi" (tombol utama di layar adalah GENERATE). Pesan
+  timeout menyebut penyebab + yang harus dilakukan user (coba lagi /
+  video lebih pendek / cek koneksi).
 
 ## Yang baru di v2.2 (0.2.2)
 
