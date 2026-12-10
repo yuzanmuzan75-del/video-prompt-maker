@@ -1,19 +1,32 @@
-# Video Prompt Maker v2.3
+# Flow Motion v2.3 (dulu "Video Prompt Maker")
 
-Aplikasi Android on-phone untuk membuat prompt video AI nyanyi/nari
-dengan lip-sync. Pemakaian pribadi user saja sebagai bahan
-riset/pembelajaran. HP user: Galaxy A50, Android 11 / API 30, tidak
-ada PC.
+Aplikasi Android on-phone untuk membuat prompt video AI motion control
+(tari/gerakan) untuk Flow / Veo 3.1. Pemakaian pribadi user saja sebagai
+bahan riset/pembelajaran. HP user: Galaxy A50, Android 11 / API 30, tidak
+ada PC. Package tetap `com.muse.videoprompt` supaya tetap satu aplikasi
+yang sama dengan versi lama.
 
-## Yang baru di v2.3 (0.2.3) — perbaikan timeout GENERATE node 1
+## Yang baru di v2.3 (0.2.3) — perbaikan node 1, SILENT, tanpa menu manual, ganti nama
 
+- **PERBAIKAN BUG ASLI node 1 (penyebab gagal pada video 4 detik)**:
+  `waitForActive` di `GeminiClient.kt` membaca status pemrosesan dari
+  `{"file": {"state": ...}}` — tapi respons GET `files/{name}` dari
+  Files API mengembalikan objek File LANGSUNG (`state` di level atas),
+  bukan dibungkus `{"file": ...}` seperti respons upload. Akibatnya
+  `state` selalu `""`, status ACTIVE tidak pernah terlihat, dan node 1
+  SELALU timeout — video berapa pun durasinya. v2.3 membaca `state`
+  dari level atas dulu (fallback ke bentuk bersarang), mengembalikan
+  URI lengkap file saat ACTIVE, dan pesan timeout kini menyebut status
+  terakhir + kode HTTP terakhir supaya bisa didiagnosis dari HP.
+  **Bug kedua di jalur yang sama**: `fileData.fileUri` di
+  `generateContent` dulu diisi nama `"files/xxx"`; dokumentasi Files
+  API mewajibkan URI lengkap file — sekarang memakai URI lengkap.
 - **Timeout pemrosesan video Gemini dinaikkan besar**: dari maks ~60
   detik (20x polling @3 detik) menjadi maks ~6 menit — polling tiap
   5 detik, maks 36x (3 menit) per percobaan, maks 2 percobaan
   terhadap file YANG SAMA (tanpa upload ulang). Alasan: video
   referensi sampai 30 detik sering butuh >60 detik diproses Gemini,
-  apalagi file besar / koneksi lambat. Inilah penyebab laporan HP
-  2026-12-10: node 1 "Cek Referensi" gagal dengan pesan timeout.
+  apalagi file besar / koneksi lambat.
 - **Retry otomatis**: error jaringan sesaat saat cek status
   ditoleransi (maks 3x berturut-turut) sebelum dinyatakan gagal;
   error auth (400/401/403) langsung gagal — retry tidak ada gunanya.
@@ -32,6 +45,21 @@ ada PC.
   GENERATE lagi" (tombol utama di layar adalah GENERATE). Pesan
   timeout menyebut penyebab + yang harus dilakukan user (coba lagi /
   video lebih pendek / cek koneksi).
+- **SILENT OUTPUT (jalur Flow)**: prompt Enhance Prompt sekarang
+  mewajibkan video hasil TANPA SUARA — "SILENT OUTPUT — no audio, no
+  music, no dialogue". Lagu ditambah belakangan di editing supaya
+  sinkron sempurna. Layar hasil juga mencatat video Flow tanpa suara.
+  (Workflow ComfyUI user di RunningHub TIDAK diubah — tetap pakai
+  audio asli.)
+- **TIDAK ADA lagi menu/tools manual**: tombol MENU besar, 5 tools
+  manual Genjutsu-recipe, form manual v1, dan input lirik manual
+  DIHAPUS. Layar utama hanya Upload Foto, Upload Video, GENERATE
+  (6 node otomatis). Pengaturan API key Gemini tetap ada di balik ikon
+  ⚙ PENGATURAN di atas layar (dengan Tes Koneksi). Lirik tidak dipakai
+  di alur otomatis — GENERATE tidak gagal karena lirik kosong.
+- **Ganti nama jadi "Flow Motion"**: label aplikasi di HP dan judul di
+  dalam app berubah dari "Video Prompt Maker" menjadi "Flow Motion".
+  Package name tetap `com.muse.videoprompt`, repo tetap sama.
 
 ## Yang baru di v2.2 (0.2.2)
 
@@ -69,7 +97,8 @@ ada PC.
   fitur Flow: Deteksi Subjek Otomatis, Ingredients (maks 3 gambar
   referensi), Prompt Flow, Larangan (di dalam Prompt Flow), Ingredients
   to Video (Veo 3.1), Klip 8 detik + Extend, Output 24fps (Veo), Tier
-  Quality/Fast/Lite, Audio asli dipertahankan. Veo 3.1 mengisi peran
+  Quality/Fast/Lite, Audio asli dipertahankan (v2.2; di v2.3 diubah
+  jadi SILENT — lihat di atas). Veo 3.1 mengisi peran
   yang sama dengan Wan 14B + SCAIL-2 di workflow ComfyUI (model dasar
   + motion transfer) — mesinnya tetap Veo. Node ComfyUI tidak berjalan
   di APK (butuh GPU).
@@ -145,7 +174,7 @@ ada PC.
 ## Yang harus user lakukan sendiri
 
 1. Buat API key Gemini gratis di Google AI Studio
-   (aistudio.google.com → Get API key), lalu masukkan di Settings
+   (aistudio.google.com → Get API key), lalu masukkan di ⚙ PENGATURAN
    dalam app dan tekan SIMPAN PENGATURAN.
 2. Pilih akun Google di app (pemilih akun sistem).
 3. Untuk generate video: tekan GENERATE — prompt tersalin otomatis
@@ -162,7 +191,10 @@ ada PC.
   persisten tidak tersedia (403).
 - Tidak ada analisis video otomatis (butuh Gemini API/GPU — itu v2).
 
-## Alur v1 (jujur)
+## Alur v1 (jujur) — DIHAPUS di v2.3, hanya riwayat
+
+> Form manual v1, 5 tools manual, dan menu manual DIHAPUS di v2.3.
+> Bagian di bawah ini hanya riwayat cara kerja v1–v2.2.
 
 Pilih video referensi → isi penyanyi/lirik/gerakan → BUAT PROMPT →
 SALIN PROMPT. Tombol "PILIH VIDEO REFERENSI" hanya mencatat nama file
@@ -198,7 +230,8 @@ Kotlin, minSdk 28, targetSdk 36, compileSdk 36, AGP 8.9.1,
 Gradle 8.11.1, Kotlin 2.0.21, JDK 17 — sama seperti APK Inspector
 v1/v2 yang sudah terbukti jalan. Tanpa AndroidX, tanpa iklan, tanpa
 root. 1 permission: INTERNET (hanya untuk panggilan Gemini API;
-form prompt manual v1 tetap bisa dipakai offline).
+app butuh internet untuk GENERATE — tidak ada lagi jalur offline
+di v2.3).
 
 ## Build
 
