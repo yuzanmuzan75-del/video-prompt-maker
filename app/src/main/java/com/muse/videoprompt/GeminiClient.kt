@@ -188,19 +188,30 @@ object GeminiClient {
     /**
      * Tunggu sampai file state ACTIVE.
      *
-     * v2.3 — perbaikan timeout node 1 (laporan HP 2026-12-10: video gagal
-     * di langkah 1 karena "Video belum selesai diproses Gemini (timeout)").
-     * Penyebab: versi lama hanya polling 20x @3 detik = maks ~60 detik.
-     * Pemrosesan video Gemini untuk klip sampai 30 detik (apalagi file
-     * besar / koneksi lambat) sering butuh lebih dari 60 detik.
+     * v2.3 — perbaikan penyebab ASLI gagal node 1 (laporan HP 2026-12-10:
+     * video referensi HANYA 4 DETIK tetap gagal "timeout" meski dicoba
+     * ulang — jadi durasi BUKAN penyebabnya).
      *
-     * Sekarang: polling tiap 5 detik, maks 36x (3 menit) per percobaan,
-     * maks 2 percobaan terhadap file YANG SAMA (tanpa upload ulang —
-     * file tetap PROCESSING di server), jadi total maks ~6 menit.
-     * Error jaringan sesaat ditoleransi (maks 3x berturut-turut);
-     * error auth (400/401/403) langsung gagal — retry tidak ada gunanya.
-     * onProgress dipanggil tiap polling dengan detik yang sudah berlalu,
-     * supaya UI bisa menampilkan "Gemini masih memproses video…".
+     * BUG yang ditemukan: respons GET files/{name} mengembalikan objek
+     * File LANGSUNG (state di level atas: {"name": "files/xxx", ...,
+     * "state": "PROCESSING", "uri": "..."}), BUKAN dibungkus
+     * {"file": {...}} seperti respons upload. Kode lama membaca
+     * optJSONObject("file")?.optString("state") -> selalu "" -> tidak
+     * pernah melihat ACTIVE -> selalu timeout, di video berapa pun
+     * panjangnya. (Sumber: ai.google.dev/api/files — Resource: File,
+     * Method files.get: "Response body: File".)
+     *
+     * Perbaikan: baca state dari level atas dulu, fallback ke
+     * {"file": {...}} bila ada. Kembalikan URI LENGKAP file (bukan
+     * "files/xxx") karena generateContent fileData.fileUri wajib URI
+     * lengkap menurut dokumentasi. Pesan gagal kini menampilkan status
+     * terakhir dari Gemini (bukan "timeout" generik).
+     *
+     * Timeout tetap diperpanjang: polling tiap 5 detik, maks 36x
+     * (3 menit) per percobaan, maks 2 percobaan terhadap file YANG
+     * SAMA (tanpa upload ulang) = total ~6 menit. Error jaringan
+     * sesaat ditoleransi (maks 3x berturut-turut); error auth
+     * (400/401/403) langsung gagal.
      */
     fun waitForActive(
         apiKey: String,
@@ -208,6 +219,8 @@ object GeminiClient {
         onProgress: ((elapsedSec: Int) -> Unit)? = null
     ): Result {
         var consecutiveNetErrors = 0
+        var lastState = "(tidak ada status)"
+        var lastCode = 0
         for (attempt in 1..MAX_WAIT_ATTEMPTS) {
             for (poll in 1..MAX_POLLS_PER_ATTEMPT) {
                 val elapsedSec = (attempt - 1) * (MAX_POLLS_PER_ATTEMPT * POLL_INTERVAL_SEC) +
@@ -223,6 +236,7 @@ object GeminiClient {
                     val code = conn.responseCode
                     val resp = readBody(conn)
                     conn.disconnect()
+                    lastCode = code
                     if (code == 400 || code == 401 || code == 403) {
                         return Result.Err(errFrom(resp, code))
                     }
@@ -236,9 +250,29 @@ object GeminiClient {
                         continue
                     }
                     consecutiveNetErrors = 0
-                    val state = JSONObject(resp).optJSONObject("file")?.optString("state") ?: ""
-                    if (state == "ACTIVE") return Result.Ok(fileName)
-                    if (state == "FAILED") return Result.Err("Gemini gagal memproses video.")
+                    val obj = JSONObject(resp)
+                    // state ada di level atas (files.get); fallback ke {"file": {...}}.
+                    val state = obj.optString("state").ifEmpty {
+                        obj.optJSONObject("file")?.optString("state") ?: ""
+                    }
+                    lastState = state.ifEmpty { "(tidak ada status di respons)" }
+                    if (state == "ACTIVE") {
+                        // fileData.fileUri wajib URI lengkap (bukan "files/xxx").
+                        val uri = obj.optString("uri").ifEmpty {
+                            obj.optJSONObject("file")?.optString("uri") ?: ""
+                        }
+                        return Result.Ok(uri.ifEmpty { fileName })
+                    }
+                    if (state == "FAILED") {
+                        val errMsg = obj.optJSONObject("error")?.optString("message")
+                            ?: obj.optJSONObject("file")
+                                ?.optJSONObject("error")?.optString("message")
+                            ?: ""
+                        return Result.Err(
+                            "Gemini gagal memproses video." +
+                                if (errMsg.isNotEmpty()) " ($errMsg)" else ""
+                        )
+                    }
                     Thread.sleep(POLL_INTERVAL_MS)
                 } catch (e: InterruptedException) {
                     throw e
@@ -258,7 +292,7 @@ object GeminiClient {
         }
         return Result.Err(
             "Video belum selesai diproses Gemini setelah ~6 menit. " +
-                "Kemungkinan video terlalu panjang/besar atau koneksi lambat. " +
+                "Status terakhir dari Gemini: $lastState (HTTP $lastCode). " +
                 "Coba tekan GENERATE lagi, atau potong video ke ≤30 detik."
         )
     }
@@ -282,7 +316,10 @@ object GeminiClient {
 
     /**
      * Analisis 1 video: upload -> tunggu ACTIVE -> generateContent -> hapus file.
-     * fileUris berisi (mimeType, "files/xxx") untuk tiap video.
+     * uploaded berisi (mimeType, nama "files/xxx" untuk hapus, URI lengkap
+     * untuk fileData). URI lengkap dipakai karena generateContent
+     * fileData.fileUri wajib URI lengkap (v2.3 — sebelumnya memakai nama
+     * "files/xxx", belum tentu diterima API).
      * onWaitProgress (v2.3): dipanggil tiap polling saat menunggu Gemini
      * memproses video, dengan detik yang sudah berlalu — dipakai UI untuk
      * menampilkan "Gemini masih memproses video…" (bukan gagal).
@@ -295,7 +332,7 @@ object GeminiClient {
         prompt: String,
         onWaitProgress: ((elapsedSec: Int) -> Unit)? = null
     ): Result {
-        val uploaded = mutableListOf<Pair<String, String>>()
+        val uploaded = mutableListOf<Triple<String, String, String>>()
         try {
             for ((i, uri) in videos.withIndex()) {
                 val up = uploadVideo(ctx, apiKey, uri, "video-${i + 1}")
@@ -307,21 +344,22 @@ object GeminiClient {
                     deleteFile(apiKey, name)
                     return active
                 }
-                uploaded.add(mime to name)
+                val fileUri = (active as Result.Ok).text
+                uploaded.add(Triple(mime, name, fileUri))
             }
             val parts = JSONArray()
             parts.put(JSONObject().put("text", prompt))
-            for ((mime, name) in uploaded) {
+            for ((mime, _, fileUri) in uploaded) {
                 parts.put(
                     JSONObject().put(
                         "fileData",
-                        JSONObject().put("mimeType", mime).put("fileUri", name)
+                        JSONObject().put("mimeType", mime).put("fileUri", fileUri)
                     )
                 )
             }
             return generateContent(model, apiKey, parts)
         } finally {
-            for ((_, name) in uploaded) deleteFile(apiKey, name)
+            for ((_, name, _) in uploaded) deleteFile(apiKey, name)
         }
     }
 
