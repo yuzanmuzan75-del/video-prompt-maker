@@ -4,6 +4,7 @@ import android.accounts.AccountManager
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -13,14 +14,17 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -33,15 +37,14 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Video Prompt Maker v2.1 — prompt maker + toolkit motion control resep
- * Genjutsu, mesin analisis Gemini API, dengan MODE OTOMATIS satu tap.
+ * Video Prompt Maker v2.2 — prompt maker + toolkit motion control resep
+ * Genjutsu, mesin analisis Gemini API, dengan MODE FLOW IN-APP.
  *
  * JUJUR — baca sebelum memakai:
  * 1. App ini TIDAK menghasilkan video dan TIDAK melakukan lip-sync sendiri.
- *    Prompt dibuat di sini, disalin, lalu ditempel ke Kling / Veo / Flow /
- *    Wan / Runway / Seedance di luar app. Generate video di app TIDAK ADA.
- *    Mode PROSES OTOMATIS berhenti di prompt + frame (gratis); generate
- *    video tetap di Flow/Veo, atau di platform berbayar lain.
+ *    Prompt dibuat di sini, disalin otomatis, lalu ditempel di Flow/Gemini
+ *    yang terbuka di WebView dalam APK. Generate video tetap di situs
+ *    Flow/Gemini dengan login Google Pro user — kredit Pro kepotong di sana.
  * 2. "Login Google" di sini = PEMILIH AKUN Google yang sudah ada di HP
  *    (AccountManager). Ini BUKAN SSO OAuth penuh: true Google Sign-In butuh
  *    OAuth client di Google Cloud Console yang harus user buat sendiri, dan
@@ -57,11 +60,46 @@ import java.io.FileOutputStream
  * 5. Resep Genjutsu yang dipakai toolkit: video referensi bersih (1 subjek,
  *    badan penuh terlihat, kamera stabil, tanpa cut), foto karakter yang
  *    framing-nya sama dengan frame pertama video, dan prompt yang di-enhance
- *    dari klip + foto. Mesin motion transfer-nya (Wan 2.2 Animate / Kling
- *    Motion Control) tetap di platform video di luar app.
+ *    dari klip + foto. Motion transfer terjadi di Flow (Ingredients to
+ *    Video, Veo 3.1) — Veo 3.1 mengisi peran yang sama dengan Wan 14B +
+ *    SCAIL-2 di workflow ComfyUI user (model dasar + motion transfer);
+ *    mesinnya tetap Veo, bukan Wan/SCAIL-2.
+ * 6. v2.2 LAYAR UTAMA SIMPEL: hanya Upload Foto, Upload Video, tombol
+ *    GENERATE (+ progres & hasil yang muncul setelah Generate). Semua tools
+ *    lain (form v1, settings, 5 tools manual, template) ada di MENU
+ *    (tombol di layar utama, default tertutup).
+ * 7. GENERATE menjalankan 6 node berurutan tanpa dilewati: (1) Cek
+ *    Referensi · Deteksi Subjek Otomatis, (2) Samakan Framing ·
+ *    Ingredients, (3) Enhance Prompt · Prompt Flow (+ Template Ganti
+ *    Karakter), (4) Export Frame · Ingredients, (5) Buka Flow ·
+ *    Ingredients to Video (Veo 3.1), (6) Cek Miss · Output 24fps (Veo).
+ *    Tiap node tampil progresnya; node gagal → BERHENTI
+ *    + pesan perbaikan, jangan lanjut diam-diam. Lirik opsional: tanpa
+ *    lirik, prompt dibuat tanpa bagian lirik (isi lirik di Menu → Form
+ *    & Lirik untuk video nyanyi).
+ * 8. WebView Flow (FlowActivity): JavaScript + DOM storage + cookie
+ *    dipertahankan (login Google tersimpan), file chooser untuk upload.
+ *    Login Google di dalam WebView kadang diblokir Google
+ *    ("disallowed_useragent") — ada tombol BUKA DI CHROME sebagai
+ *    fallback. App TIDAK mengklik/mengisi apa pun di halaman Google.
+ * 9. Prompt Enhance + Template Ganti Karakter memuat aturan workflow
+ *    motion control eksplisit: MOTION TIMELINE beat-by-beat dengan segmen
+ *    waktu, CAMERA LOCK, FRAMING LOCK, larangan tambah/ubah gerakan,
+ *    prompt positif Salman kata-per-kata + daftar hindari anti color-drift.
+ *    Nama node di UI dipetakan ke fitur Flow: Deteksi Subjek Otomatis,
+ *    Ingredients (maks 3 gambar referensi), Prompt Flow, Larangan
+ *    (ditulis di dalam Prompt Flow), Ingredients to Video (Veo 3.1),
+ *    Klip 8 detik + Extend, Output 24fps (Veo), Tier Quality / Fast /
+ *    Lite, Audio asli dipertahankan. Aturan ini membuat Gemini/Veo lebih
+ *    teliti mengikuti gerakan, tapi TIDAK menjamin 1:1 seperti Wan Animate
+ *    — Veo tetap mengimprovisasi gerakan di antara instruksi. TIDAK ada
+ *    klaim "100% sama seperti Genjutsu" di app ini.
+ * 10. Frame first/last juga disalin ke Downloads/VideoPromptMaker/
+ *    supaya mudah dipilih dari pemilih file WebView Flow.
  *
- * Tanpa iklan, tanpa root. Butuh internet HANYA untuk panggilan Gemini API.
- * UI v2.1: Material 3 gelap, kartu membulat, tanpa AndroidX/dependensi.
+ * Tanpa iklan, tanpa root. Butuh internet HANYA untuk panggilan Gemini API
+ * dan WebView Flow/Gemini.
+ * UI v2.2: Material 3 gelap, kartu membulat, tanpa AndroidX/dependensi.
  */
 class MainActivity : Activity() {
 
@@ -117,12 +155,22 @@ class MainActivity : Activity() {
     private lateinit var ivFrameLast: ImageView
     private val autoStepViews = mutableListOf<TextView>()
     private val autoStepNames = arrayOf(
-        "1. Cek Referensi", "2. Samakan Framing",
-        "3. Enhance Prompt", "4. Export Frame"
+        "1. Cek Referensi · Deteksi Subjek Otomatis",
+        "2. Samakan Framing · Ingredients",
+        "3. Enhance Prompt · Prompt Flow",
+        "4. Export Frame · Ingredients",
+        "5. Buka Flow · Ingredients to Video (Veo 3.1)",
+        "6. Cek Miss · Output 24fps (Veo)"
     )
     private var autoFirstFile: File? = null
     private var autoLastFile: File? = null
     private var autoPrompt: String = ""
+
+    // --- v2.2: layar utama simpel + menu ---
+    private lateinit var cbAutoFlow: CheckBox
+    private lateinit var menuSection: LinearLayout
+    private lateinit var tvMissResult: TextView
+    private var pendingMissCheck: Boolean = false
 
     private var lastPrompt: String = ""
     private var refVideoName: String = ""
@@ -287,20 +335,192 @@ class MainActivity : Activity() {
             setTextColor(COLOR_TEXT)
         })
         root.addView(TextView(this).apply {
-            text = "v2.1  •  Mode Otomatis  •  Resep Genjutsu, mesin Gemini"
+            text = "v2.2  •  Upload → Generate → Flow  •  Resep Genjutsu, mesin Gemini"
             textSize = 14f
             setTextColor(COLOR_ACCENT)
             setPadding(0, dp(4), 0, dp(8))
         })
         root.addView(note(
-            "App ini HANYA membuat teks prompt + analisis motion control. " +
-                "App ini TIDAK menghasilkan video dan TIDAK melakukan lip-sync " +
-                "sendiri. Salin promptnya, lalu tempel ke Kling / Veo / Flow / " +
-                "Wan / Runway / Seedance. Generate video tetap di luar app."
+            "SIMPEL: Upload Foto + Upload Video, lalu tekan GENERATE. " +
+                "App membuat prompt motion control + frame, menyalin prompt " +
+                "otomatis, lalu membuka Flow di dalam APK. Generate video " +
+                "terjadi di situs Flow/Gemini dengan kredit Google Pro kamu — " +
+                "app ini TIDAK generate video sendiri."
         ))
 
+        // ================= Layar utama (SIMPEL): Upload Foto, Upload Video, Generate =================
+        root.addView(sectionLabel("LANGKAH 1 — UPLOAD FOTO KARAKTER"))
+        val photoCard = card()
+        photoCard.addView(cardTitle("Upload Foto Karakter"))
+        photoCard.addView(note(
+            "Foto orang/karakter yang akan menggantikan orang di video referensi. " +
+                "Framing foto harus sama dengan frame pertama video (dicek otomatis)."
+        ))
+        photoCard.addView(secondaryButton("📷  UPLOAD FOTO") {
+            pickMedia("image/*", REQ_PHOTO, "Pilih foto karakter")
+        })
+        tvPhoto = note("Belum ada foto dipilih.")
+        photoCard.addView(tvPhoto)
+        root.addView(photoCard)
+
+        root.addView(sectionLabel("LANGKAH 2 — UPLOAD VIDEO REFERENSI"))
+        val videoCard = card()
+        videoCard.addView(cardTitle("Upload Video Referensi"))
+        videoCard.addView(note(
+            "Video yang gerakannya mau disalin (1 orang, badan penuh terlihat, " +
+                "kamera stabil, cahaya cukup)."
+        ))
+        videoCard.addView(secondaryButton("🎬  UPLOAD VIDEO") {
+            pickMedia("video/*", REQ_VIDEO, "Pilih video referensi")
+        })
+        tvRefVideo = note("Belum ada video dipilih.")
+        videoCard.addView(tvRefVideo)
+        root.addView(videoCard)
+
+        root.addView(sectionLabel("LANGKAH 3 — GENERATE"))
+        root.addView(primaryButton("▶  GENERATE") { runAuto() })
+        root.addView(note(
+            "Generate menjalankan semua node berurutan: Cek Referensi → " +
+                "Samakan Framing → Enhance Prompt → Export Frame → " +
+                "Buka Flow Otomatis → Cek Miss (setelah generate). " +
+                "Kalau satu node gagal, proses BERHENTI dengan pesan perbaikan. " +
+                "Aturan & prompt mengikuti workflow Motion Control Salman, " +
+                "dengan nama node dipetakan ke fitur Flow (Ingredients to " +
+                "Video, Veo 3.1). Node ComfyUI tidak berjalan di APK " +
+                "(butuh GPU); APK menerjemahkan aturannya ke prompt Flow."
+        ))
+        cbAutoFlow = CheckBox(this).apply {
+            text = "Buka Flow otomatis setelah proses (prompt disalin otomatis)"
+            textSize = 15f
+            setTextColor(COLOR_TEXT)
+            isChecked = Store.getBool(this@MainActivity, Store.KEY_AUTO_FLOW, true)
+            setOnCheckedChangeListener { _, checked ->
+                Store.putBool(this@MainActivity, Store.KEY_AUTO_FLOW, checked)
+            }
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        root.addView(cbAutoFlow)
+
+        // ---------- v2.2: progres node (pindah ke layar utama) ----------
+        autoCard = card().apply { visibility = View.GONE }
+        autoCard.addView(cardTitle("Progres Generate"))
+        for (name in autoStepNames) {
+            val tv = TextView(this).apply {
+                text = "○  $name — Menunggu"
+                textSize = 15f
+                setTextColor(COLOR_DIM)
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            autoStepViews.add(tv)
+            autoCard.addView(tv)
+        }
+        tvAutoStatus = note("")
+        autoCard.addView(tvAutoStatus)
+        root.addView(autoCard)
+
+        // ---------- v2.2: kartu hasil (pindah ke layar utama) ----------
+        autoResultCard = card().apply { visibility = View.GONE }
+        autoResultCard.addView(cardTitle("Hasil Generate — Siap ke Flow"))
+        autoResultCard.addView(label("Ringkasan"))
+        tvAutoSummary = TextView(this).apply {
+            text = ""
+            textSize = 15f
+            setTextColor(COLOR_TEXT)
+            setTextIsSelectable(true)
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        autoResultCard.addView(tvAutoSummary)
+        autoResultCard.addView(label("Prompt lengkap"))
+        tvAutoPrompt = TextView(this).apply {
+            text = ""
+            textSize = 15f
+            setTextColor(COLOR_TEXT)
+            setTextIsSelectable(true)
+            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        autoResultCard.addView(tvAutoPrompt)
+        autoResultCard.addView(secondaryButton("SALIN PROMPT HASIL") {
+            if (autoPrompt.isEmpty()) {
+                Toast.makeText(this, "Belum ada prompt hasil.", Toast.LENGTH_SHORT).show()
+            } else {
+                copyText("prompt hasil otomatis", autoPrompt)
+                Toast.makeText(this, "Prompt hasil disalin.", Toast.LENGTH_SHORT).show()
+            }
+        })
+        autoResultCard.addView(label("Frame — first & last"))
+        val thumbsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        ivFrameFirst = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, dp(170), 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        ivFrameLast = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, dp(170), 1f).apply {
+                marginStart = dp(6)
+            }
+        }
+        thumbsRow.addView(ivFrameFirst)
+        thumbsRow.addView(ivFrameLast)
+        autoResultCard.addView(thumbsRow)
+        tvAutoFrames = note("")
+        autoResultCard.addView(tvAutoFrames)
+        autoResultCard.addView(secondaryButton("BAGIKAN FRAME") { shareFrames() })
+        autoResultCard.addView(note(
+            "Tempel prompt + kedua frame ini di mode Frames " +
+                "(first + last frame) di Flow/Veo."
+        ))
+        autoResultCard.addView(label("Cek Miss — setelah generate di Flow"))
+        tvResultVideo = note(
+            "Video hasil: belum dipilih. Generate dulu di Flow, download " +
+                "videonya, lalu tekan tombol di bawah."
+        )
+        autoResultCard.addView(tvResultVideo)
+        autoResultCard.addView(secondaryButton("PILIH VIDEO HASIL & CEK MISS") {
+            pendingMissCheck = true
+            pickMedia("video/*", REQ_RESULT_VIDEO, "Pilih video hasil dari Flow")
+        })
+        tvMissResult = note("")
+        autoResultCard.addView(tvMissResult)
+        root.addView(autoResultCard)
+
+        // ---------- v2.2: tombol menu (semua tools lain di balik ini) ----------
+        val btnMenu = secondaryButton("☰  MENU — Tools, Form & Lirik, Settings") { }
+        btnMenu.setOnClickListener {
+            val open = menuSection.visibility != View.VISIBLE
+            menuSection.visibility = if (open) View.VISIBLE else View.GONE
+            btnMenu.text = if (open) {
+                "✕  TUTUP MENU"
+            } else {
+                "☰  MENU — Tools, Form & Lirik, Settings"
+            }
+        }
+        root.addView(btnMenu)
+        menuSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        root.addView(menuSection)
+
+        // ================= MENU (sekunder, default tertutup) =================
         // ================= 1. Akun Google =================
-        root.addView(sectionLabel("AKUN GOOGLE"))
+        menuSection.addView(sectionLabel("AKUN GOOGLE"))
         val accountCard = card()
         accountCard.addView(cardTitle("Akun Google"))
         accountCard.addView(note(
@@ -311,10 +531,10 @@ class MainActivity : Activity() {
         tvAccount = note("Belum ada akun dipilih.")
         accountCard.addView(tvAccount)
         accountCard.addView(secondaryButton("PILIH AKUN GOOGLE") { pickGoogleAccount() })
-        root.addView(accountCard)
+        menuSection.addView(accountCard)
 
         // ================= 2. Settings Gemini =================
-        root.addView(sectionLabel("PENGATURAN GEMINI"))
+        menuSection.addView(sectionLabel("PENGATURAN GEMINI"))
         val settingsCard = card()
         settingsCard.addView(cardTitle("Pengaturan Gemini"))
         settingsCard.addView(note(
@@ -361,21 +581,16 @@ class MainActivity : Activity() {
                 GeminiClient.generateText(model, key, "Balas hanya dengan kata: OK")
             }
         })
-        root.addView(settingsCard)
+        menuSection.addView(settingsCard)
 
         // ================= 3. Form v1 =================
-        root.addView(sectionLabel("FORM PROMPT  •  MANUAL"))
+        menuSection.addView(sectionLabel("FORM PROMPT  •  MANUAL"))
         val formCard = card()
         formCard.addView(cardTitle("Form prompt (v1 — manual)"))
-        formCard.addView(label("Video referensi (motion control 1:1)"))
-        formCard.addView(secondaryButton("PILIH VIDEO REFERENSI") {
-            pickMedia("video/*", REQ_VIDEO, "Pilih video referensi")
-        })
-        tvRefVideo = note(
-            "Belum ada video referensi dipilih. v2: video ini dipakai " +
-                "toolkit di bawah (Cek Referensi / Enhance / Cek Miss)."
-        )
-        formCard.addView(tvRefVideo)
+        formCard.addView(note(
+            "Video referensi & foto karakter dipilih di layar utama " +
+                "(Langkah 1 & 2). Lirik diisi di sini untuk video nyanyi."
+        ))
 
         formCard.addView(label("Jumlah orang"))
         spPeople = spinner(arrayOf("1 orang", "2 orang"))
@@ -489,10 +704,10 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         formCard.addView(tvOutput)
-        root.addView(formCard)
+        menuSection.addView(formCard)
 
         // ================= 4. Toolkit motion control =================
-        root.addView(sectionLabel("TOOLKIT MOTION CONTROL"))
+        menuSection.addView(sectionLabel("TOOLKIT MOTION CONTROL"))
         val toolCard = card()
         toolCard.addView(cardTitle("Toolkit motion control"))
         toolCard.addView(note(
@@ -502,110 +717,22 @@ class MainActivity : Activity() {
                 "Semua hasil analisis tersimpan di HP ini."
         ))
 
-        // ---------- v2.1: PROSES OTOMATIS ----------
+        // ---------- v2.2: PROSES OTOMATIS (jalan pintas dari menu) ----------
         toolCard.addView(secondaryButton("▶  PROSES OTOMATIS") { runAuto() })
         toolCard.addView(note(
-            "Satu tap: Cek Referensi → Samakan Framing → Enhance Prompt → " +
-                "Export Frame. Gratis, berhenti di prompt + frame. " +
-                "Butuh: video referensi + foto karakter + lirik + API key."
+            "Tombol GENERATE di layar utama menjalankan alur yang sama " +
+                "(+ Buka Flow Otomatis + Cek Miss). Tombol di sini jalan " +
+                "pintas yang sama dari menu. Gratis. " +
+                "Butuh: video referensi + foto karakter + API key " +
+                "(lirik opsional — isi di Form kalau videonya nyanyi)."
         ))
 
-        autoCard = card().apply { visibility = View.GONE }
-        autoCard.addView(cardTitle("Progres Otomatis"))
-        for (name in autoStepNames) {
-            val tv = TextView(this).apply {
-                text = "○  $name — Menunggu"
-                textSize = 15f
-                setTextColor(COLOR_DIM)
-                setPadding(0, dp(6), 0, dp(6))
-            }
-            autoStepViews.add(tv)
-            autoCard.addView(tv)
-        }
-        tvAutoStatus = note("")
-        autoCard.addView(tvAutoStatus)
-        toolCard.addView(autoCard)
-
-        // ---------- v2.1: kartu hasil otomatis ----------
-        autoResultCard = card().apply { visibility = View.GONE }
-        autoResultCard.addView(cardTitle("Hasil Otomatis — Siap ke Flow/Veo"))
-        autoResultCard.addView(label("Ringkasan"))
-        tvAutoSummary = TextView(this).apply {
-            text = ""
-            textSize = 15f
-            setTextColor(COLOR_TEXT)
-            setTextIsSelectable(true)
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        autoResultCard.addView(tvAutoSummary)
-        autoResultCard.addView(label("Prompt lengkap"))
-        tvAutoPrompt = TextView(this).apply {
-            text = ""
-            textSize = 15f
-            setTextColor(COLOR_TEXT)
-            setTextIsSelectable(true)
-            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-        }
-        autoResultCard.addView(tvAutoPrompt)
-        autoResultCard.addView(secondaryButton("SALIN PROMPT HASIL") {
-            if (autoPrompt.isEmpty()) {
-                Toast.makeText(this, "Belum ada prompt hasil.", Toast.LENGTH_SHORT).show()
-            } else {
-                copyText("prompt hasil otomatis", autoPrompt)
-                Toast.makeText(this, "Prompt hasil disalin.", Toast.LENGTH_SHORT).show()
-            }
-        })
-        autoResultCard.addView(label("Frame — first & last"))
-        val thumbsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        ivFrameFirst = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            layoutParams = LinearLayout.LayoutParams(0, dp(170), 1f).apply {
-                marginEnd = dp(6)
-            }
-        }
-        ivFrameLast = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = roundedBg(COLOR_FIELD, 12, COLOR_STROKE)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            layoutParams = LinearLayout.LayoutParams(0, dp(170), 1f).apply {
-                marginStart = dp(6)
-            }
-        }
-        thumbsRow.addView(ivFrameFirst)
-        thumbsRow.addView(ivFrameLast)
-        autoResultCard.addView(thumbsRow)
-        tvAutoFrames = note("")
-        autoResultCard.addView(tvAutoFrames)
-        autoResultCard.addView(secondaryButton("BAGIKAN FRAME") { shareFrames() })
-        autoResultCard.addView(note(
-            "Tempel prompt + kedua frame ini di mode Frames " +
-                "(first + last frame) di Flow/Veo."
+        // ---------- pemilih foto & video hasil pindah ke layar utama (v2.2) ----------
+        toolCard.addView(note(
+            "Foto karakter & video referensi dipilih di layar utama. " +
+                "Video hasil dipilih dari kartu hasil di layar utama " +
+                "(tombol CEK MISS) setelah generate di Flow."
         ))
-        toolCard.addView(autoResultCard)
-
-        // ---------- pemilih foto & video hasil (manual) ----------
-        toolCard.addView(label("Foto karakter (untuk Samakan Framing)"))
-        toolCard.addView(secondaryButton("PILIH FOTO KARAKTER") {
-            pickMedia("image/*", REQ_PHOTO, "Pilih foto karakter")
-        })
-        tvPhoto = note("Belum ada foto karakter dipilih.")
-        toolCard.addView(tvPhoto)
-
-        toolCard.addView(label("Video hasil (untuk Cek Miss)"))
-        toolCard.addView(secondaryButton("PILIH VIDEO HASIL") {
-            pickMedia("video/*", REQ_RESULT_VIDEO, "Pilih video hasil")
-        })
-        tvResultVideo = note("Belum ada video hasil dipilih.")
-        toolCard.addView(tvResultVideo)
 
         tvStatus = note("Status toolkit: siap.")
         toolCard.addView(tvStatus)
@@ -682,21 +809,15 @@ class MainActivity : Activity() {
                 ).show()
                 return@secondaryButton
             }
-            val prompt = "Kamu adalah pemeriksa kualitas motion control. " +
-                "Video PERTAMA adalah video referensi, video KEDUA adalah " +
-                "video hasil generate. Bandingkan keduanya berdampingan dan " +
-                "jawab DALAM BAHASA INDONESIA:\n" +
-                "1) Daftar setiap MISS (gerakan yang meleset) dengan " +
-                "timestamp di video hasil (MM:SS): apa yang seharusnya " +
-                "terjadi menurut referensi, dan apa yang terjadi di hasil.\n" +
-                "2) Periksa juga: lip-sync, tangan, kepala, dan kamera.\n" +
-                "3) Untuk tiap miss, tulis PROMPT PERBAIKAN singkat yang " +
-                "bisa ditempel saat generate ulang.\n" +
-                "4) VERDICT: BAGUS (siap pakai) atau PERLU GENERATE ULANG."
+            val prompt = promptMiss()
             runGeminiTool(
                 "Cek Miss", Store.KEY_RES_MISS,
                 work = { key, model ->
                     GeminiClient.analyzeVideos(this, model, key, listOf(ref, res), prompt)
+                },
+                onOk = { text ->
+                    tvMissResult.text = text
+                    setAutoStep(5, 2)
                 }
             )
         })
@@ -738,7 +859,83 @@ class MainActivity : Activity() {
         toolCard.addView(secondaryButton("Lihat: Ringkasan Otomatis") {
             showSaved(Store.KEY_AUTO_SUMMARY, "Ringkasan Otomatis")
         })
-        root.addView(toolCard)
+        menuSection.addView(toolCard)
+
+        // ================= 5. Mode Flow (Tanpa API) — v2.2 (di menu) =================
+        menuSection.addView(sectionLabel("MODE FLOW (TANPA API)"))
+        val flowCard = card()
+        flowCard.addView(cardTitle("Mode Flow (Tanpa API)"))
+        flowCard.addView(note(
+            "Seluruh alur terjadi DI DALAM APK ini, tanpa API key untuk " +
+                "generate: 1) Pilih video referensi + foto karakter di layar " +
+                "utama, lalu GENERATE — prompt + first/last frame jadi. " +
+                "2) Prompt tersalin otomatis dan Flow terbuka otomatis di " +
+                "WebView dalam APK (atau tekan tombol di bawah). " +
+                "3) Di Flow: tempel prompt, upload frame dari " +
+                "Downloads/VideoPromptMaker, tekan Generate. " +
+                "4) Kembali ke APK untuk Cek Miss (kartu hasil, layar utama)."
+        ))
+        flowCard.addView(note(
+            "JUJUR: app ini TIDAK generate video sendiri — generate " +
+                "terjadi di situs Flow/Gemini dengan login Google Pro kamu, " +
+                "dan kredit Pro kepotong di sana. Login Google di dalam " +
+                "WebView kadang diblokir Google; kalau begitu, pakai tombol " +
+                "BUKA DI CHROME di layar Flow. Prompt dengan aturan " +
+                "workflow di bawah membuat gerakan lebih teliti diikuti, " +
+                "tapi TIDAK menjamin 1:1 seperti Wan Animate — Veo tetap " +
+                "mengimprovisasi gerakan di antara instruksi."
+        ))
+        flowCard.addView(note(
+            "Pemetaan node workflow Salman ke fitur Flow (samakan POSISI " +
+                "node-nya, bukan nama modelnya): video referensi + foto → " +
+                "Ingredients (maks 3 gambar referensi) → Deteksi Subjek " +
+                "Otomatis (Gemini mengenali subjek dari video referensi) " +
+                "→ Ingredients to Video (Veo 3.1), mode ganti karakter / " +
+                "video-to-video → Klip 8 detik + Extend → Output 24fps " +
+                "(Veo) + Audio asli dipertahankan. Veo 3.1 mengisi peran " +
+                "yang sama dengan Wan 14B + SCAIL-2 di workflow ComfyUI " +
+                "(model dasar + motion transfer) — mesinnya tetap Veo, " +
+                "bukan Wan/SCAIL-2. Node ComfyUI tidak berjalan di APK " +
+                "(butuh GPU); APK menerjemahkan aturan + prompt + parameter " +
+                "workflow itu (termasuk prompt positif Salman kata-per-kata " +
+                "dan daftar hindari anti color-drift) ke pipeline APK + " +
+                "prompt Flow."
+        ))
+        flowCard.addView(note(
+            "Tier model di Flow: Quality / Fast / Lite — pilih di Flow " +
+                "saat generate (Quality paling bagus, Lite paling hemat kredit)."
+        ))
+        flowCard.addView(primaryButton("▶  BUKA FLOW DI APLIKASI") {
+            openFlow(FlowActivity.URL_FLOW)
+        })
+        flowCard.addView(secondaryButton("BUKA GEMINI DI APLIKASI") {
+            openFlow(FlowActivity.URL_GEMINI)
+        })
+        flowCard.addView(secondaryButton("TEMPLATE GANTI KARAKTER") {
+            val tpl = characterReplacementTemplate()
+            lastPrompt = tpl
+            Store.put(this, Store.KEY_LAST_PROMPT, tpl)
+            tvOutput.text = tpl
+            Toast.makeText(
+                this,
+                "Template Ganti Karakter dimuat di Hasil prompt — tekan SALIN PROMPT, lalu tempel di Flow.",
+                Toast.LENGTH_LONG
+            ).show()
+        })
+        flowCard.addView(note(
+            "Template Ganti Karakter: ganti orang di video referensi " +
+                "dengan orang di foto, gerakan/scene/kamera/audio ikut " +
+                "video asli. Di Flow: pakai mode Ingredients to Video / " +
+                "video-to-video, upload video referensi + foto karakter " +
+                "sebagai ingredient, lalu tempel template ini."
+        ))
+        flowCard.addView(note(
+            "Frame first & last tersimpan di Downloads/VideoPromptMaker/ " +
+                "(first_frame.png, last_frame.png) — pilih dari pemilih " +
+                "file saat upload di Flow. Salinan juga ada di folder app: " +
+                "Android/data/com.muse.videoprompt/files/Pictures/VideoPromptMaker/"
+        ))
+        menuSection.addView(flowCard)
 
         // Tampilkan akun tersimpan bila ada.
         val savedAccount = Store.get(this, Store.KEY_ACCOUNT)
@@ -784,6 +981,14 @@ class MainActivity : Activity() {
             addCategory(Intent.CATEGORY_OPENABLE)
         }
         startActivityForResult(Intent.createChooser(intent, title), req)
+    }
+
+    /** v2.2: buka WebView in-app (Flow / Gemini). */
+    private fun openFlow(url: String) {
+        val intent = Intent(this, FlowActivity::class.java).apply {
+            putExtra(FlowActivity.EXTRA_URL, url)
+        }
+        startActivity(intent)
     }
 
     // ================= Jalankan panggilan Gemini di thread latar =================
@@ -887,7 +1092,12 @@ class MainActivity : Activity() {
             "4) Apakah ada cut/potongan adegan? Sebutkan timestamp tiap cut.\n" +
             "5) Daftar gerakan utama dengan timestamp (MM:SS) — gerakan " +
             "badan, langkah tari, tangan, kepala.\n" +
-            "6) VERDICT: BERSIH (siap dipakai motion control) atau " +
+            "6) Apakah cahaya cukup dan warna pakaian terlihat jelas dan " +
+            "stabil? (Workflow Salman: warna pakaian harus konsisten di " +
+            "semua frame — tidak boleh ada color drift.)\n" +
+            "7) Apakah video cocok untuk motion transfer 15fps ke 720x1280 " +
+            "(gerakan tidak terlalu cepat/blur)?\n" +
+            "8) VERDICT: BERSIH (siap dipakai motion control) atau " +
             "PERLU DIPERBAIKI, plus apa yang harus diperbaiki."
 
     private fun promptFraming(): String =
@@ -912,22 +1122,111 @@ class MainActivity : Activity() {
         val ratio = spRatio.selectedItem.toString()
         val camera = spCamera.selectedItem.toString()
         val modelTarget = spModel.selectedItem.toString()
-        return "Kamu adalah penulis prompt motion control 1:1. " +
-            "Tonton video referensi ini, lalu tulis prompt video AI " +
+        val lyricsPart = if (lyrics.isEmpty()) {
+            "- Tanpa lirik (video tanpa nyanyi — fokus ke gerakan saja)."
+        } else {
+            "- Lirik yang HARUS dinyanyikan persis kata per kata: \"$lyrics\"\n" +
+                "- Lip-sync harus sinkron dengan lirik suku kata demi suku kata; " +
+                "hanya penyanyi yang menyanyi."
+        }
+        return "Kamu adalah penulis prompt motion control 1:1 yang mengikuti " +
+            "workflow motion control secara ketat. " +
+            "Tonton video referensi ini dengan teliti, lalu tulis prompt video AI " +
             "dalam BAHASA INGGRIS yang detail dan presisi, memakai " +
             "konteks berikut:\n" +
             "- Penyanyi: $singer, bahasa lagu: $language, durasi: $duration detik, " +
             "rasio: $ratio, gaya kamera: $camera, model target: $modelTarget.\n" +
-            "- Lirik yang HARUS dinyanyikan persis kata per kata: \"$lyrics\"\n" +
-            "Prompt harus berisi: gerakan badan, langkah tari, gerakan " +
-            "tangan, arah kepala, dan TIMING frame by frame dari video " +
-            "referensi (salin persis, tanpa gerakan tambahan); lip-sync " +
-            "harus sinkron dengan lirik suku kata demi suku kata; hanya " +
-            "penyanyi yang menyanyi; kamera/sudut/jarak/tempo sama persis " +
-            "dengan video referensi; wajah dan pakaian konsisten; lalu " +
-            "tambahkan negative prompt. Setelah prompt Inggris, tulis " +
-            "juga versi Bahasa Indonesia singkat (arti). " +
+            lyricsPart + "\n" +
+            "Prompt yang kamu tulis WAJIB memuat aturan-aturan workflow ini:\n" +
+            "1) MOTION TIMELINE — deskripsikan gerakan LANGKAH DEMI LANGKAH " +
+            "mengikuti video referensi, beat-by-beat, dalam segmen waktu " +
+            "seperti [00:00–00:03], [00:03–00:06], [00:06–00:08]: apa yang " +
+            "dilakukan badan, tangan, kepala, dan kaki di tiap segmen, " +
+            "dengan urutan dan timing yang sama persis dengan referensi.\n" +
+            "2) CAMERA LOCK — kunci kamera mengikuti video referensi: jenis " +
+            "gerakan kamera, framing, sudut, jarak, dan zoom HARUS sama " +
+            "persis; jangan diubah, jangan ditambah gerakan kamera baru.\n" +
+            "3) FRAMING LOCK — posisi dan pose karakter di frame pertama " +
+            "HARUS sama dengan frame pertama video referensi.\n" +
+            "4) LARANGAN — jangan menambah gerakan baru, jangan mengubah " +
+            "urutan atau timing gerakan, jangan mengubah koreografi.\n" +
+            "5) Resep Genjutsu: gerakan hanya dari video referensi yang " +
+            "bersih (1 subjek, badan penuh terlihat, kamera stabil); " +
+            "wajah dan pakaian konsisten sepanjang video.\n" +
+            "WAJIB — aturan workflow Motion Control Salman (dipetakan ke " +
+            "Flow: Ingredients to Video, Veo 3.1): sertakan prompt positif " +
+            "berikut KATA PER KATA di dalam prompt akhir (jangan diubah, " +
+            "jangan diparafrase):\n" +
+            "\"Precise motion matching, fully consistent facial expressions, accurate mouth movements, head and hand movements driven by input video, coherent and smooth. Consistent pose, natural body language, rich details, smooth and natural motion. Keep the reference character's clothing and hairstyle unchanged. Character's clothing in video exactly matches clothing in reference photo. CLOTHING COLORS MUST BE CONSISTENT IN EVERY FRAME, no color changes, no color drift, shirt pants and accessories colors stay the same from start to end of video. by:salman\"\n" +
+            "WAJIB — hindari semua hal berikut (negative list workflow Salman), " +
+            "tulis sebagai larangan di prompt: \"kualitas video buruk, blur, kualitas rendah, distorsi, cacat, bayangan datar, warna datar, rambut blur, tekstur rambut buruk, monokrom, kabur, tekstur datar, rambut seperti digambar, rambut warna solid, kartun, resolusi rendah, ekspresi berubah, gerakan berlebihan, kepala tiba-tiba meloncat, wajah berubah bentuk, gestur tidak konsisten, jari berlebih, gerakan tangan tidak natural, kejang, pose terdistorsi, gerakan berantakan, delay, jitter, perubahan warna pakaian, warna baju berubah-ubah, color shifting, inkonsistensi warna antar frame, warna celana berubah.\"\n" +
+            "Parameter output (Flow): resolusi 720x1280 (9:16), output " +
+            "24fps (Veo), klip 8 detik — video lebih panjang pakai Extend, " +
+            "tier model Quality / Fast / Lite (pilih di Flow), audio asli " +
+            "video referensi dipertahankan (keep original audio).\n" +
+            "Susun prompt dengan bagian: SALMAN POSITIVE (kata per kata), " +
+            "MOTION TIMELINE, CAMERA LOCK, " +
+            "FRAMING LOCK, IDENTITY LOCK, LARANGAN (ditulis di dalam prompt " +
+            "— Flow tidak punya kolom negative prompt terpisah). " +
+            "Setelah prompt Inggris, tulis juga versi Bahasa Indonesia singkat (arti). " +
             "Prompt ini untuk ditempel ke $modelTarget di luar app."
+    }
+
+    /** v2.2: template ganti karakter — identity/clothing lock + aturan gerakan
+     * workflow Salman: prompt positif kata-per-kata, daftar hindari,
+     * parameter 720x1280, Output 24fps (Veo), klip 8 detik + Extend. */
+    private fun characterReplacementTemplate(): String {
+        return "VIDEO CHARACTER REPLACEMENT – STRICT IDENTITY & CLOTHING PRESERVATION\n" +
+            "Use the uploaded video as the original video reference and my uploaded photo as the exact character identity and clothing reference.\n" +
+            "Replace ONLY the existing person in the original video with the person from my reference photo. The final result must look like the reference person was naturally present in the original recording.\n" +
+            "\n" +
+            "1. STRICT IDENTITY LOCK\n" +
+            "- Preserve the exact facial identity from my reference photo.\n" +
+            "- Maintain the original face shape, facial structure, eyes, nose, lips, jawline, hairstyle, skin tone and natural skin texture.\n" +
+            "\n" +
+            "2. EXACT CLOTHING LOCK\n" +
+            "- The replacement person MUST wear exactly the same outfit shown in my reference photo.\n" +
+            "\n" +
+            "3. MOTION RULES — FOLLOW THE REFERENCE VIDEO EXACTLY\n" +
+            "- Reproduce the original person's movements BEAT BY BEAT, in the same order and with the same timing as the reference video.\n" +
+            "- Break the motion into time segments ([00:00–00:03], [00:03–00:06], [00:06–00:08], ...) and describe exactly what the body, hands, head and feet do in each segment.\n" +
+            "- The character's position and pose in the FIRST frame must match the original person in the first frame of the reference video exactly.\n" +
+            "- Match the walking speed, body posture, gestures, hand positions, head movements and expressions from the reference video.\n" +
+            "- Synchronize the replacement character's movements perfectly with the original video.\n" +
+            "\n" +
+            "4. SALMAN POSITIVE PROMPT (use verbatim)\n" +
+            "Precise motion matching, fully consistent facial expressions, accurate mouth movements, head and hand movements driven by input video, coherent and smooth. Consistent pose, natural body language, rich details, smooth and natural motion. Keep the reference character's clothing and hairstyle unchanged. Character's clothing in video exactly matches clothing in reference photo. CLOTHING COLORS MUST BE CONSISTENT IN EVERY FRAME, no color changes, no color drift, shirt pants and accessories colors stay the same from start to end of video. by:salman\n" +
+            "\n" +
+            "5. CAMERA LOCK\n" +
+            "- Keep the exact camera movement, framing, angle, distance and zoom of the original video — do not change them.\n" +
+            "\n" +
+            "6. ORIGINAL SCENE PRESERVATION\n" +
+            "Keep absolutely everything else unchanged:\n" +
+            "- Background, setting and all background elements.\n" +
+            "- Original lighting, shadows, reflections and color grading.\n" +
+            "- Original video duration, timing and sequence.\n" +
+            "\n" +
+            "7. AUDIO PRESERVATION\n" +
+            "- Keep the original audio completely unchanged.\n" +
+            "\n" +
+            "8. PROHIBITIONS\n" +
+            "- Do not add new movements. Do not change the order or timing of any movement. Do not change the choreography.\n" +
+            "- Do not introduce new actions, poses or camera moves.\n" +
+            "\n" +
+            "9. LARANGAN — ditulis di dalam Prompt Flow (Flow tidak punya kolom negative prompt terpisah)\n" +
+            "Avoid: bad video quality, blur, low quality, distortion, defects, flat shadows, flat colors, blurry hair, bad hair texture, monochrome, hazy, flat texture, drawn-like hair, solid-color hair, cartoon, low resolution, changing expressions, excessive movement, head suddenly jumping, face changing shape, inconsistent gestures, extra fingers, unnatural hand movements, spasms, distorted poses, messy movement, delay, jitter, clothing color changes, shirt colors changing, color shifting, color inconsistency between frames, pants color changing.\n" +
+            "\n" +
+            "10. OUTPUT (Veo 3.1)\n" +
+            "- Resolution: 720 x 1280 (9:16 vertical).\n" +
+            "- Frame rate: 24 FPS (Veo output).\n" +
+            "- Clip length: 8 seconds per clip — use Extend to continue longer videos.\n" +
+            "- Model tier: Quality / Fast / Lite (pick in Flow).\n" +
+            "- Keep the original audio from the reference video.\n" +
+            "\n" +
+            "FINAL EXECUTION COMMAND\n" +
+            "ONLY replace the original person with the person from my uploaded reference photo.\n" +
+            "The original video must remain the absolute source of truth for the scene, actions, movements, timing, camera work, lighting, transitions and audio.\n" +
+            "Do not recreate the video. Do not modify anything other than the person."
     }
 
     private fun doCheckReference(key: String, model: String): GeminiClient.Result {
@@ -976,10 +1275,9 @@ class MainActivity : Activity() {
             etApiKey.text.toString().trim()
         }
         val missing = ArrayList<String>()
-        if (key.isEmpty()) missing.add("API key Gemini — isi di Pengaturan Gemini (bagian 2)")
-        if (refVideoUri == null) missing.add("Video referensi — pilih di Form (bagian 3)")
-        if (photoUri == null) missing.add("Foto karakter — pilih di Toolkit (bagian 4)")
-        if (etLyrics.text.toString().trim().isEmpty()) missing.add("Lirik — tulis di Form (bagian 3)")
+        if (key.isEmpty()) missing.add("API key Gemini — isi di Menu → Pengaturan Gemini")
+        if (refVideoUri == null) missing.add("Video referensi — tekan Upload Video di layar utama")
+        if (photoUri == null) missing.add("Foto karakter — tekan Upload Foto di layar utama")
         autoCard.visibility = View.VISIBLE
         autoResultCard.visibility = View.GONE
         if (missing.isNotEmpty()) {
@@ -1052,14 +1350,42 @@ class MainActivity : Activity() {
             Store.put(this, Store.KEY_AUTO_SUMMARY, summary)
             runOnUiThread {
                 busy = false
-                tvAutoStatus.text = "Selesai — prompt + frame siap dipakai ke Flow/Veo."
+                tvAutoStatus.text = "Selesai — prompt + frame siap. Flow dibuka otomatis."
                 tvAutoStatus.setTextColor(COLOR_OK)
                 tvAutoSummary.text = summary
                 tvAutoPrompt.text = promptText
                 tvAutoFrames.text = exp.message
                 loadFrameThumbs()
                 autoResultCard.visibility = View.VISIBLE
-                Toast.makeText(this, "Proses otomatis selesai.", Toast.LENGTH_SHORT).show()
+                // v2.2 node 5 — Buka Flow otomatis (sisi APK saja: salin prompt + buka WebView).
+                setAutoStep(4, 1)
+                copyText("prompt hasil otomatis", promptText)
+                if (Store.getBool(this, Store.KEY_AUTO_FLOW, true)) {
+                    setAutoStep(4, 2)
+                    Toast.makeText(
+                        this,
+                        "Proses selesai. Prompt disalin otomatis — Flow dibuka.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    openFlow(FlowActivity.URL_FLOW)
+                } else {
+                    setAutoStepText(
+                        4,
+                        "—  ${autoStepNames[4]} — Dilewati (checkbox mati)",
+                        COLOR_DIM
+                    )
+                    Toast.makeText(
+                        this,
+                        "Proses selesai. Prompt disalin otomatis.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                // v2.2 node 6 — Cek Miss menunggu hasil generate di Flow.
+                setAutoStepText(
+                    5,
+                    "⏳  ${autoStepNames[5]} — Menunggu hasil generate di Flow",
+                    COLOR_DIM
+                )
             }
         }.start()
     }
@@ -1104,6 +1430,81 @@ class MainActivity : Activity() {
         }
     }
 
+    /** v2.2: set teks langkah secara bebas (mis. "Dilewati" / "Menunggu hasil"). */
+    private fun setAutoStepText(i: Int, text: String, color: Int) {
+        runOnUiThread {
+            if (i !in autoStepViews.indices) return@runOnUiThread
+            val tv = autoStepViews[i]
+            tv.text = text
+            tv.setTextColor(color)
+        }
+    }
+
+    /** v2.2: prompt Cek Miss — dipakai tool manual E dan node 6 otomatis.
+     * Termasuk cek color drift workflow Salman: warna pakaian harus sama
+     * di semua frame (tidak boleh berubah-ubah). */
+    private fun promptMiss(): String =
+        "Kamu adalah pemeriksa kualitas motion control. " +
+            "Video PERTAMA adalah video referensi, video KEDUA adalah " +
+            "video hasil generate. Bandingkan keduanya berdampingan dan " +
+            "jawab DALAM BAHASA INDONESIA:\n" +
+            "1) Daftar setiap MISS (gerakan yang meleset) dengan " +
+            "timestamp di video hasil (MM:SS): apa yang seharusnya " +
+            "terjadi menurut referensi, dan apa yang terjadi di hasil.\n" +
+            "2) Periksa juga: lip-sync, tangan, kepala, dan kamera.\n" +
+            "3) Periksa konsistensi warna pakaian di semua frame " +
+            "(workflow Salman: warna baju, celana, dan aksesoris harus " +
+            "sama dari awal sampai akhir — laporkan color drift bila ada).\n" +
+            "4) Untuk tiap miss, tulis PROMPT PERBAIKAN singkat yang " +
+            "bisa ditempel saat generate ulang.\n" +
+            "5) VERDICT: BAGUS (siap pakai) atau PERLU GENERATE ULANG."
+
+    /** v2.2 node 6: Cek Miss — jalankan setelah user memilih video hasil. */
+    private fun runMissCheck() {
+        val ref = refVideoUri
+        val res = resultVideoUri
+        if (ref == null || res == null) {
+            Toast.makeText(
+                this, "Pilih video referensi DAN video hasil dulu.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val km = keyAndModel()
+        if (km == null) {
+            setAutoStep(5, 3)
+            return
+        }
+        if (busy) {
+            Toast.makeText(this, "Masih memproses, tunggu sebentar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        busy = true
+        setAutoStep(5, 1)
+        tvMissResult.text = "Cek Miss memproses (upload + analisis, bisa 1-2 menit)..."
+        val prompt = promptMiss()
+        Thread {
+            val r = GeminiClient.analyzeVideos(
+                this, km.second, km.first, listOf(ref, res), prompt
+            )
+            runOnUiThread {
+                busy = false
+                when (r) {
+                    is GeminiClient.Result.Ok -> {
+                        Store.put(this, Store.KEY_RES_MISS, r.text)
+                        tvResult.text = r.text
+                        tvMissResult.text = r.text
+                        setAutoStep(5, 2)
+                    }
+                    is GeminiClient.Result.Err -> {
+                        tvMissResult.text = "Cek Miss GAGAL:\n${r.message}"
+                        setAutoStep(5, 3)
+                    }
+                }
+            }
+        }.start()
+    }
+
     private fun verdictCheck(text: String): String {
         return when {
             text.contains("PERLU DIPERBAIKI") -> "Perlu diperbaiki — baca detail Cek Referensi"
@@ -1127,6 +1528,12 @@ class MainActivity : Activity() {
         sb.append("Video referensi: ${verdictCheck(checkText)}\n")
         sb.append("Framing foto: ${verdictFrame(frameText)}\n")
         sb.append("Prompt: sudah dibuat Gemini (lihat di bawah).\n")
+        sb.append("Workflow: Salman — Veo 3.1 (Ingredients to Video), " +
+            "720x1280, klip 8 detik + Extend, Output 24fps, audio asli dipertahankan.\n")
+        if (etLyrics.text.toString().trim().isEmpty()) {
+            sb.append("Lirik: kosong — prompt dibuat tanpa lirik " +
+                "(isi lirik di Menu → Form & Lirik untuk video nyanyi).\n")
+        }
         sb.append(
             if (exp.first != null && exp.last != null) {
                 "Frame: first & last berhasil diekstrak."
@@ -1228,6 +1635,7 @@ class MainActivity : Activity() {
                     first.compress(Bitmap.CompressFormat.PNG, 100, it)
                 }
                 firstFile = f
+                copyFrameToDownloads(f, "first_frame.png")
                 msg.append("First frame: ${f.absolutePath}\n")
             } else {
                 msg.append("First frame: GAGAL diambil.\n")
@@ -1238,12 +1646,15 @@ class MainActivity : Activity() {
                     last.compress(Bitmap.CompressFormat.PNG, 100, it)
                 }
                 lastFile = f
+                copyFrameToDownloads(f, "last_frame.png")
                 msg.append("Last frame: ${f.absolutePath}\n")
             } else {
                 msg.append("Last frame: GAGAL diambil.\n")
             }
             msg.append("Pakai kedua file ini di mode Frames (first + last frame) " +
-                "di Flow/Veo, lalu tempel prompt dari SALIN PROMPT.")
+                "di Flow/Veo, lalu tempel prompt dari SALIN PROMPT.\n")
+            msg.append("Salinan juga di Downloads/VideoPromptMaker/ " +
+                "(first_frame.png, last_frame.png) — pilih dari pemilih file saat upload di Flow.")
             FrameExport(firstFile, lastFile, msg.toString())
         } catch (e: Exception) {
             FrameExport(null, null, "Ekstrak frame gagal: ${e.message}")
@@ -1256,6 +1667,30 @@ class MainActivity : Activity() {
             val exp = doExportFrames(uri)
             runOnUiThread { tvFrames.text = exp.message }
         }.start()
+    }
+
+    /** v2.2: salin frame ke Downloads/VideoPromptMaker/ (API 29+) supaya mudah
+     * dipilih dari pemilih file WebView Flow. Gagal → diam, file utama tetap ada. */
+    private fun copyFrameToDownloads(file: File, displayName: String) {
+        if (Build.VERSION.SDK_INT < 29) return
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS + "/VideoPromptMaker"
+                )
+            }
+            val uri = contentResolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+            ) ?: return
+            contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { it.copyTo(out) }
+            }
+        } catch (e: Exception) {
+            // Salinan Downloads opsional; file utama di folder app tetap ada.
+        }
     }
 
     /** Kecilkan bitmap ke maxDim px (sisi terpanjang), jaga rasio. */
@@ -1331,6 +1766,10 @@ class MainActivity : Activity() {
                 val uri: Uri = data?.data ?: return
                 resultVideoUri = uri
                 readVideoMeta(uri, isRef = false)
+                if (pendingMissCheck) {
+                    pendingMissCheck = false
+                    runMissCheck()
+                }
             }
         }
     }
