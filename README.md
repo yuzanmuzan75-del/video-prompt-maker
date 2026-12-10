@@ -1,9 +1,55 @@
-# Video Prompt Maker v2.1
+# Video Prompt Maker v2.2
 
 Aplikasi Android on-phone untuk membuat prompt video AI nyanyi/nari
 dengan lip-sync. Pemakaian pribadi user saja sebagai bahan
 riset/pembelajaran. HP user: Galaxy A50, Android 11 / API 30, tidak
 ada PC.
+
+## Yang baru di v2.2 (0.2.2)
+
+- **Layar utama SIMPEL** — hanya: Upload Foto, Upload Video, tombol
+  GENERATE (+ progres & hasil yang muncul setelah Generate). Semua
+  tools lain (form manual v1, Settings, 5 tools manual, template)
+  ada di balik tombol ☰ MENU (default tertutup).
+- **GENERATE menjalankan 6 node berurutan tanpa dilewati**: (1) Cek
+  Referensi · Deteksi Subjek Otomatis, (2) Samakan Framing ·
+  Ingredients, (3) Enhance Prompt · Prompt Flow (+ Template Ganti
+  Karakter), (4) Export Frame · Ingredients, (5) Buka Flow ·
+  Ingredients to Video (Veo 3.1), (6) Cek Miss · Output 24fps (Veo).
+  Tiap node tampil progresnya; kalau satu node gagal, proses BERHENTI
+  dengan pesan perbaikan yang jelas — jangan lanjut diam-diam. Lirik
+  opsional: tanpa lirik, prompt dibuat tanpa bagian lirik (isi lirik di
+  Menu → Form & Lirik untuk video nyanyi).
+- **Mode Flow In-App (WebView)** — Flow / Gemini terbuka di WebView
+  dalam APK (pola NunoDrama di Moyejuluk): JavaScript + DOM storage +
+  cookie dipertahankan (login Google tersimpan), file chooser untuk
+  upload video/foto/frame. Tombol BUKA DI CHROME sebagai fallback
+  kalau login Google diblokir di WebView. Tombol Situs Desktop untuk
+  editor Flow yang desktop-oriented. App TIDAK mengklik/mengisi apa
+  pun di halaman Google — upload frame + tekan Generate tetap manual
+  oleh user. Generate pakai kredit Google AI Pro user di situs Google.
+- **Prompt dengan aturan workflow eksplisit** — Enhance Prompt dan
+  Template Ganti Karakter memuat: MOTION TIMELINE beat-by-beat dengan
+  segmen waktu ([00:00–00:03] dst), CAMERA LOCK, FRAMING LOCK,
+  larangan tambah/ubah gerakan. JUJUR: aturan ini membuat Gemini/Veo
+  lebih teliti mengikuti gerakan, tapi TIDAK menjamin 1:1 seperti Wan
+  Animate — Veo tetap mengimprovisasi gerakan di antara instruksi.
+  TIDAK ada klaim "100% sama seperti Genjutsu" di app ini.
+- **Workflow Salman → nama Flow** — aturan & prompt mengikuti
+  workflow Motion Control Salman user (prompt positif kata-per-kata +
+  daftar hindari anti color-drift, 720x1280). Nama node dipetakan ke
+  fitur Flow: Deteksi Subjek Otomatis, Ingredients (maks 3 gambar
+  referensi), Prompt Flow, Larangan (di dalam Prompt Flow), Ingredients
+  to Video (Veo 3.1), Klip 8 detik + Extend, Output 24fps (Veo), Tier
+  Quality/Fast/Lite, Audio asli dipertahankan. Veo 3.1 mengisi peran
+  yang sama dengan Wan 14B + SCAIL-2 di workflow ComfyUI (model dasar
+  + motion transfer) — mesinnya tetap Veo. Node ComfyUI tidak berjalan
+  di APK (butuh GPU).
+- **Frame ke Downloads** — first & last frame juga disalin ke
+  Downloads/VideoPromptMaker/ supaya mudah dipilih dari pemilih file
+  WebView Flow.
+- Checkbox "Buka Flow otomatis setelah proses" (default ON) di layar
+  utama; kalau dimatikan, node 5 dilewati dan Flow tidak dibuka otomatis.
 
 ## Yang baru di v2.1 (0.2.1)
 
@@ -74,8 +120,9 @@ ada PC.
    (aistudio.google.com → Get API key), lalu masukkan di Settings
    dalam app dan tekan SIMPAN PENGATURAN.
 2. Pilih akun Google di app (pemilih akun sistem).
-3. Untuk generate video: salin prompt + first/last frame, lalu pakai
-   di Flow/Veo di luar app.
+3. Untuk generate video: tekan GENERATE — prompt tersalin otomatis
+   dan Flow terbuka di dalam APK; tempel prompt, upload frame dari
+   Downloads/VideoPromptMaker, tekan Generate di Flow.
 
 ## JUJUR — apa yang app ini lakukan dan TIDAK lakukan
 
