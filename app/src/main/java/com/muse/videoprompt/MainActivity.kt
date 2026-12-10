@@ -1233,7 +1233,16 @@ class MainActivity : Activity() {
         val uri = refVideoUri
             ?: return GeminiClient.Result.Err("Video referensi belum dipilih.")
         return GeminiClient.analyzeVideos(
-            this, model, key, listOf(uri), promptCheckReference()
+            this, model, key, listOf(uri), promptCheckReference(),
+            // v2.3: selama Gemini memproses video, tampilkan status
+            // "masih memproses" + detik berlalu — bukan gagal.
+            onWaitProgress = { sec ->
+                setAutoStepText(
+                    0,
+                    "…  ${autoStepNames[0]} — Gemini masih memproses video… (${sec} dtk)",
+                    COLOR_ACCENT
+                )
+            }
         )
     }
 
@@ -1259,7 +1268,15 @@ class MainActivity : Activity() {
         val uri = refVideoUri
             ?: return GeminiClient.Result.Err("Video referensi belum dipilih.")
         return GeminiClient.analyzeVideos(
-            this, model, key, listOf(uri), promptEnhance()
+            this, model, key, listOf(uri), promptEnhance(),
+            // v2.3: status "masih memproses" saat menunggu Gemini (node 3).
+            onWaitProgress = { sec ->
+                setAutoStepText(
+                    2,
+                    "…  ${autoStepNames[2]} — Gemini masih memproses video… (${sec} dtk)",
+                    COLOR_ACCENT
+                )
+            }
         )
     }
 
@@ -1286,6 +1303,18 @@ class MainActivity : Activity() {
             tvAutoStatus.setTextColor(COLOR_ERR)
             Toast.makeText(
                 this, "Lengkapi dulu: ${missing.size} hal.", Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        // v2.3: validasi awal durasi & ukuran video referensi SEBELUM node 1.
+        // Tujuannya: video yang terlalu panjang/besar langsung ditolak
+        // dengan pesan jelas — bukan gagal timeout tanpa penjelasan.
+        val videoProblem = validateRefVideo()
+        if (videoProblem != null) {
+            tvAutoStatus.text = videoProblem
+            tvAutoStatus.setTextColor(COLOR_ERR)
+            Toast.makeText(
+                this, "Video referensi bermasalah.", Toast.LENGTH_LONG
             ).show()
             return
         }
@@ -1397,12 +1426,60 @@ class MainActivity : Activity() {
             busy = false
             tvAutoStatus.text = "Berhenti di langkah ${step + 1} " +
                 "(${autoStepNames[step]}): $msg\n" +
-                "Perbaiki dulu, lalu tekan PROSES OTOMATIS lagi."
+                "Perbaiki dulu, lalu tekan GENERATE lagi."
             tvAutoStatus.setTextColor(COLOR_ERR)
             Toast.makeText(
                 this, "Gagal di langkah ${step + 1}.", Toast.LENGTH_LONG
             ).show()
         }
+    }
+
+    /**
+     * v2.3 — validasi awal video referensi sebelum node 1 berjalan.
+     * Batas acuan workflow Salman (MOTION-SIMPLE-V2): video maks 30 detik
+     * (15fps). File sangat besar (>100 MB) juga ditolak — upload-nya lama
+     * dan pemrosesan Gemini hampir pasti timeout.
+     * Kembalikan pesan error yang jelas, atau null bila OK.
+     * Kalau durasi/ukuran tidak bisa dibaca (format aneh), jangan blokir —
+     * biarkan node 1 yang mencoba (timeout panjang + retry sudah ada).
+     */
+    private fun validateRefVideo(): String? {
+        val uri = refVideoUri ?: return "Video referensi belum dipilih."
+        // Ukuran file via ContentResolver.
+        var sizeBytes: Long = -1
+        try {
+            contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                sizeBytes = pfd.statSize
+            }
+        } catch (e: Exception) {
+            // Tidak bisa dibaca -> lewati cek ukuran.
+        }
+        if (sizeBytes > 100L * 1024 * 1024) {
+            val mb = sizeBytes / (1024 * 1024)
+            return "Video referensi terlalu besar ($mb MB). " +
+                "Kompres dulu ke di bawah 100 MB (atau potong ke bagian " +
+                "gerakannya saja, ≤30 detik), lalu tekan GENERATE lagi."
+        }
+        // Durasi via MediaMetadataRetriever.
+        var durationMs: Long = -1
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(this, uri)
+            durationMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: -1
+        } catch (e: Exception) {
+            // Tidak bisa dibaca -> lewati cek durasi.
+        } finally {
+            try { retriever.release() } catch (e: Exception) { }
+        }
+        if (durationMs > 30_000) {
+            val sec = (durationMs + 500) / 1000
+            return "Video referensi $sec detik — terlalu panjang. " +
+                "Potong dulu ke ≤30 detik (bagian gerakannya saja), " +
+                "lalu tekan GENERATE lagi."
+        }
+        return null
     }
 
     private fun setAutoStep(i: Int, state: Int) {
@@ -1485,7 +1562,15 @@ class MainActivity : Activity() {
         val prompt = promptMiss()
         Thread {
             val r = GeminiClient.analyzeVideos(
-                this, km.second, km.first, listOf(ref, res), prompt
+                this, km.second, km.first, listOf(ref, res), prompt,
+                // v2.3: status "masih memproses" saat menunggu Gemini (node 6).
+                onWaitProgress = { sec ->
+                    setAutoStepText(
+                        5,
+                        "…  ${autoStepNames[5]} — Gemini masih memproses video… (${sec} dtk)",
+                        COLOR_ACCENT
+                    )
+                }
             )
             runOnUiThread {
                 busy = false
